@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8" />
+	<title>WeCom 远程投屏</title>
+	<style>
+		:root { color-scheme: dark; }
+		body { margin: 0; background: #14161a; color: #e6e6e6; font-family: "Segoe UI", sans-serif; display: flex; flex-direction: column; height: 100vh; }
+		#bar { display: flex; gap: 8px; align-items: center; padding: 8px; background: #1f2329; flex-wrap: wrap; }
+		#bar input { background: #14161a; color: #e6e6e6; border: 1px solid #3a3f47; border-radius: 6px; padding: 6px 8px; width: 130px; }
+		#bar button { background: #1d5fbf; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+		#bar button:disabled { background: #3a3f47; cursor: default; }
+		#status { font-size: 12px; color: #9aa0a6; }
+		#hint { padding: 4px 8px; font-size: 11px; color: #9aa0a6; background: #1f2329; }
+		#stage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
+		#screen { background: #000; max-width: 100%; max-height: 100%; touch-action: none; }
+		.fab {
+			position: absolute; z-index: 10; padding: 10px 16px; border-radius: 20px;
+			background: rgba(20, 22, 26, 0.45); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+			font-size: 14px; cursor: move; user-select: none; backdrop-filter: blur(2px);
+			transition: background 0.15s;
+		}
+		.fab:hover { background: rgba(29, 95, 191, 0.55); }
+		.fab:active { background: rgba(29, 95, 191, 0.8); }
+	</style>
+</head>
+<body>
+	<div id="bar">
+		<input id="ip" placeholder="手机局域网地址" />
+		<button id="connect">连接</button>
+		<button id="disconnect" disabled>断开</button>
+		<button id="usb">USB</button>
+		<button id="kbd">键盘:关</button>
+		<button id="recents">最近</button>
+		<button id="wake">唤醒</button>
+		<button id="unlock">解锁</button>
+		<span id="status">未连接</span>
+	</div>
+	<div id="hint">手掌指针·按住变手指触摸·拖动滑动·滚轮翻页/滑动·右键返回·悬浮按钮可拖动</div>
+	<div id="stage">
+		<canvas id="screen" width="720" height="1600"></canvas>
+		<div class="fab" id="fabBack" style="left:16px; bottom:16px;">返回</div>
+		<div class="fab" id="fabHome" style="right:16px; bottom:16px;">主页</div>
+	</div>
+	<script src="renderer.js"></script>
+</body>
+</html>

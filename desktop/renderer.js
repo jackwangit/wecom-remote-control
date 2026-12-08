@@ -1,0 +1,410 @@
+const net = require('net');
+const { execSync } = require('child_process');
+
+const VIDEO_PORT = 8765;
+const CONTROL_PORT = 8766;
+let videoPort = VIDEO_PORT;
+let controlPort = CONTROL_PORT;
+
+const ipInput = document.getElementById('ip');
+const connectBtn = document.getElementById('connect');
+const disconnectBtn = document.getElementById('disconnect');
+const statusEl = document.getElementById('status');
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const stage = document.getElementById('stage');
+
+function emojiCursor(emoji, hx, hy) {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><text y="26" font-size="26">${emoji}</text></svg>`;
+	return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}") ${hx} ${hy}, auto`;
+}
+const HAND_CURSOR = emojiCursor('🖐', 6, 6);
+const FINGER_CURSOR = emojiCursor('👆', 6, 6);
+canvas.style.cursor = HAND_CURSOR;
+
+let videoSocket = null;
+let controlSocket = null;
+let decoder = null;
+let screenWidth = 1080;
+let screenHeight = 2400;
+let gotKey = false;
+let timestamp = 0;
+let frameCount = 0;
+
+function setStatus(text) {
+	statusEl.textContent = text;
+	console.log('[status]', text);
+}
+
+function send(command) {
+	console.log('[send]', command.type, 'socket=', controlSocket ? (controlSocket.destroyed ? 'destroyed' : 'ok') : 'null');
+	if (controlSocket && !controlSocket.destroyed) {
+		controlSocket.write(JSON.stringify(command) + '\n');
+	}
+}
+
+function stripStartCode(nal) {
+	if (nal.length > 4 && nal[0] === 0 && nal[1] === 0 && nal[2] === 0 && nal[3] === 1) return nal.subarray(4);
+	if (nal.length > 3 && nal[0] === 0 && nal[1] === 0 && nal[2] === 1) return nal.subarray(3);
+	return nal;
+}
+
+function hex(byte) {
+	return byte.toString(16).padStart(2, '0').toUpperCase();
+}
+
+function buildAvcC(sps, pps) {
+	const out = new Uint8Array(11 + sps.length + pps.length);
+	let i = 0;
+	out[i++] = 1;
+	out[i++] = sps[1];
+	out[i++] = sps[2];
+	out[i++] = sps[3];
+	out[i++] = 0xff;
+	out[i++] = 0xe1;
+	out[i++] = (sps.length >> 8) & 0xff;
+	out[i++] = sps.length & 0xff;
+	out.set(sps, i); i += sps.length;
+	out[i++] = 1;
+	out[i++] = (pps.length >> 8) & 0xff;
+	out[i++] = pps.length & 0xff;
+	out.set(pps, i);
+	return out;
+}
+
+function splitNals(frame) {
+	const starts = [];
+	for (let j = 0; j + 3 < frame.length; j++) {
+		if (frame[j] === 0 && frame[j + 1] === 0 && frame[j + 2] === 0 && frame[j + 3] === 1) {
+			starts.push({ pos: j, len: 4 }); j += 3;
+		} else if (frame[j] === 0 && frame[j + 1] === 0 && frame[j + 2] === 1) {
+			starts.push({ pos: j, len: 3 }); j += 2;
+		}
+	}
+	const nals = [];
+	for (let k = 0; k < starts.length; k++) {
+		const start = starts[k].pos + starts[k].len;
+		const end = k + 1 < starts.length ? starts[k + 1].pos : frame.length;
+		nals.push(frame.subarray(start, end));
+	}
+	return nals;
+}
+
+function annexBToAvcc(frame) {
+	const nals = splitNals(frame);
+	let total = 0;
+	for (const n of nals) total += 4 + n.length;
+	const out = new Uint8Array(total);
+	let o = 0;
+	for (const n of nals) {
+		out[o++] = (n.length >>> 24) & 0xff;
+		out[o++] = (n.length >>> 16) & 0xff;
+		out[o++] = (n.length >>> 8) & 0xff;
+		out[o++] = n.length & 0xff;
+		out.set(n, o); o += n.length;
+	}
+	return out;
+}
+
+function isKeyFrame(frame) {
+	for (const n of splitNals(frame)) {
+		const type = n[0] & 0x1f;
+		if (type === 5 || type === 7) return true;
+	}
+	return false;
+}
+
+function initDecoder(sps, pps) {
+	const codec = 'avc1.' + hex(sps[1]) + hex(sps[2]) + hex(sps[3]);
+	if (decoder) { try { decoder.close(); } catch (e) {} }
+	gotKey = false;
+	decoder = new VideoDecoder({
+		output: frame => {
+			ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+			frame.close();
+		},
+		error: e => setStatus('解码错误: ' + e.message)
+	});
+	decoder.configure({ codec, description: buildAvcC(sps, pps), optimizeForLatency: true });
+	setStatus('已连接 ' + canvas.width + 'x' + canvas.height + ' · 屏幕 ' + screenWidth + 'x' + screenHeight + ' · ' + codec);
+}
+
+function configureDecoder(config) {
+	screenWidth = config.screenWidth || 1080;
+	screenHeight = config.screenHeight || 2400;
+	if (canvas.width !== config.width) canvas.width = config.width;
+	if (canvas.height !== config.height) canvas.height = config.height;
+	if (config.sps && config.sps.length > 0) {
+		const sps = stripStartCode(Uint8Array.from(atob(config.sps), c => c.charCodeAt(0)));
+		const pps = stripStartCode(Uint8Array.from(atob(config.pps), c => c.charCodeAt(0)));
+		if (sps.length > 3) initDecoder(sps, pps);
+	}
+}
+
+function extractParams(frame) {
+	let sps = null;
+	let pps = null;
+	for (const n of splitNals(frame)) {
+		const type = n[0] & 0x1f;
+		if (type === 7) sps = n;
+		else if (type === 8) pps = n;
+	}
+	return { sps, pps };
+}
+
+function handleFrame(payload) {
+	frameCount++;
+	const key = isKeyFrame(payload);
+	if (!decoder || decoder.state !== 'configured') {
+		if (!key) return;
+		const params = extractParams(payload);
+		if (!params.sps || !params.pps) {
+			setStatus('等待关键帧参数');
+			return;
+		}
+		initDecoder(params.sps, params.pps);
+	}
+	if (!gotKey) {
+		if (!key) return;
+		gotKey = true;
+	}
+	try {
+		decoder.decode(new EncodedVideoChunk({
+			type: key ? 'key' : 'delta',
+			timestamp: timestamp++,
+			data: annexBToAvcc(payload)
+		}));
+	} catch (e) {
+		setStatus('解码异常: ' + e.message);
+	}
+}
+
+let manualDisconnect = false;
+let reconnectTimer = null;
+
+function cleanupSockets() {
+	if (videoSocket) { videoSocket.removeAllListeners(); videoSocket.destroy(); videoSocket = null; }
+	if (controlSocket) { controlSocket.removeAllListeners(); controlSocket.destroy(); controlSocket = null; }
+	if (decoder) { try { decoder.close(); } catch (e) {} decoder = null; }
+}
+
+function scheduleReconnect() {
+	if (manualDisconnect) return;
+	clearTimeout(reconnectTimer);
+	reconnectTimer = setTimeout(connect, 2000);
+}
+
+function connect() {
+	clearTimeout(reconnectTimer);
+	manualDisconnect = false;
+	cleanupSockets();
+	const ip = ipInput.value.trim();
+	setStatus('连接中 ' + ip + ' ...');
+	let buffer = Buffer.alloc(0);
+	videoSocket = net.connect(videoPort, ip, () => setStatus('视频通道已连，等待画面...'));
+	videoSocket.on('data', chunk => {
+		buffer = Buffer.concat([buffer, chunk]);
+		while (buffer.length >= 4) {
+			const len = buffer.readUInt32BE(0);
+			if (buffer.length < 4 + len) break;
+			const message = buffer.subarray(4, 4 + len);
+			buffer = buffer.subarray(4 + len);
+			const type = message[0];
+			const payload = message.subarray(1);
+			if (type === 0) {
+				configureDecoder(JSON.parse(payload.toString('utf-8')));
+			} else if (type === 1) {
+				handleFrame(payload);
+			}
+		}
+	});
+	videoSocket.on('error', e => setStatus('视频错误: ' + e.message));
+	videoSocket.on('close', () => {
+		setStatus('视频通道断开，重连中...');
+		scheduleReconnect();
+	});
+
+	controlSocket = net.connect(controlPort, ip, () => console.log('[control] connected'));
+	controlSocket.on('error', e => console.log('[control] error', e.message));
+	controlSocket.on('close', () => {
+		console.log('[control] closed');
+		if (!manualDisconnect) scheduleReconnect();
+	});
+
+	connectBtn.disabled = true;
+	disconnectBtn.disabled = false;
+}
+
+function disconnect() {
+	manualDisconnect = true;
+	clearTimeout(reconnectTimer);
+	cleanupSockets();
+	connectBtn.disabled = false;
+	disconnectBtn.disabled = true;
+	setStatus('未连接');
+}
+
+let downPos = null;
+let downTime = 0;
+let moved = false;
+let holdTimer = null;
+let holdSent = false;
+
+function toScreen(e) {
+	const rect = canvas.getBoundingClientRect();
+	return {
+		x: (e.clientX - rect.left) * screenWidth / rect.width,
+		y: (e.clientY - rect.top) * screenHeight / rect.height
+	};
+}
+
+canvas.addEventListener('mousedown', e => {
+	if (e.button !== 0) return;
+	canvas.style.cursor = FINGER_CURSOR;
+	downPos = toScreen(e);
+	downTime = Date.now();
+	moved = false;
+	holdSent = false;
+	holdTimer = setTimeout(() => {
+		if (downPos && !moved) {
+			send({ type: 'hold', x: downPos.x, y: downPos.y, duration: 600 });
+			holdSent = true;
+		}
+	}, 500);
+});
+
+canvas.addEventListener('mousemove', e => {
+	if (!downPos) return;
+	const p = toScreen(e);
+	if (Math.hypot(p.x - downPos.x, p.y - downPos.y) > 15) {
+		moved = true;
+		clearTimeout(holdTimer);
+	}
+});
+
+canvas.addEventListener('mouseup', e => {
+	clearTimeout(holdTimer);
+	canvas.style.cursor = HAND_CURSOR;
+	if (!downPos || e.button !== 0) return;
+	const up = toScreen(e);
+	const dist = Math.hypot(up.x - downPos.x, up.y - downPos.y);
+	if (holdSent) {
+		downPos = null;
+		return;
+	}
+	if (dist > 30) {
+		const duration = Math.max(60, Math.min(600, Date.now() - downTime));
+		send({ type: 'swipe', x1: downPos.x, y1: downPos.y, x2: up.x, y2: up.y, duration });
+	} else {
+		send({ type: 'tap', x: up.x, y: up.y });
+	}
+	downPos = null;
+});
+
+canvas.addEventListener('mouseleave', () => {
+	clearTimeout(holdTimer);
+	canvas.style.cursor = HAND_CURSOR;
+	downPos = null;
+});
+
+canvas.addEventListener('contextmenu', e => {
+	e.preventDefault();
+	send({ type: 'back' });
+});
+
+canvas.addEventListener('wheel', e => {
+	e.preventDefault();
+	const p = toScreen(e);
+	send({ type: 'wheel', x: p.x, y: p.y, dx: Math.sign(e.deltaX) * 100, dy: Math.sign(e.deltaY) * 100 });
+}, { passive: false });
+
+function makeDraggable(el, onClick) {
+	let dragging = false;
+	let moved = false;
+	let sx = 0;
+	let sy = 0;
+	let ox = 0;
+	let oy = 0;
+	el.addEventListener('mousedown', e => {
+		dragging = true;
+		moved = false;
+		sx = e.clientX;
+		sy = e.clientY;
+		const rect = el.getBoundingClientRect();
+		const stageRect = stage.getBoundingClientRect();
+		ox = rect.left - stageRect.left;
+		oy = rect.top - stageRect.top;
+		e.preventDefault();
+	});
+	window.addEventListener('mousemove', e => {
+		if (!dragging) return;
+		const dx = e.clientX - sx;
+		const dy = e.clientY - sy;
+		if (Math.hypot(dx, dy) > 5) moved = true;
+		if (moved) {
+			el.style.left = (ox + dx) + 'px';
+			el.style.top = (oy + dy) + 'px';
+			el.style.right = 'auto';
+			el.style.bottom = 'auto';
+		}
+	});
+	window.addEventListener('mouseup', () => {
+		if (!dragging) return;
+		dragging = false;
+		if (!moved) onClick();
+	});
+}
+makeDraggable(document.getElementById('fabBack'), () => send({ type: 'back' }));
+makeDraggable(document.getElementById('fabHome'), () => send({ type: 'home' }));
+document.getElementById('recents').addEventListener('click', () => send({ type: 'recents' }));
+document.getElementById('wake').addEventListener('click', () => send({ type: 'wake' }));
+document.getElementById('unlock').addEventListener('click', () => send({ type: 'unlock' }));
+
+document.getElementById('usb').addEventListener('click', () => {
+	try {
+		execSync('adb forward tcp:28765 tcp:8765', { stdio: 'ignore' });
+		execSync('adb forward tcp:28766 tcp:8766', { stdio: 'ignore' });
+		videoPort = 28765;
+		controlPort = 28766;
+		ipInput.value = '127.0.0.1';
+		setStatus('USB 转发已建立，连接中...');
+		connect();
+	} catch (e) {
+		setStatus('USB 失败: ' + e.message);
+	}
+});
+
+let keyboardMode = false;
+const kbdBtn = document.getElementById('kbd');
+kbdBtn.addEventListener('click', () => {
+	keyboardMode = !keyboardMode;
+	kbdBtn.textContent = keyboardMode ? '键盘:开' : '键盘:关';
+	kbdBtn.style.background = keyboardMode ? '#1d5fbf' : '';
+	setStatus(keyboardMode ? '键盘输入已开启（点击手机输入框后打字）' : '键盘输入已关闭');
+});
+
+window.addEventListener('keydown', e => {
+	if (keyboardMode) {
+		if (e.key === 'Backspace') {
+			send({ type: 'key', key: 'backspace' });
+			e.preventDefault();
+		} else if (e.key === 'Enter') {
+			send({ type: 'key', key: 'enter' });
+			e.preventDefault();
+		} else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+			send({ type: 'type', text: e.key });
+			e.preventDefault();
+		}
+	} else if (e.key === 'Escape') {
+		send({ type: 'back' });
+	}
+});
+
+connectBtn.addEventListener('click', () => {
+	videoPort = VIDEO_PORT;
+	controlPort = CONTROL_PORT;
+	connect();
+});
+disconnectBtn.addEventListener('click', disconnect);
+
+setTimeout(connect, 800);

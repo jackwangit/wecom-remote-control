@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">企业微信定时器</string>
+	<string name="launch_service_description">到您设定的时间，唤醒并解锁手机（使用您在本应用内设置的锁屏密码），回到桌面并模拟点击企业微信图标来打开它。此服务会读取屏幕内容以定位图标与密码输入框，并执行模拟点击/滑动手势。</string>
+	<style name="AppTheme" parent="AppThemeBase" />
+	<style name="AppThemeBase" parent="android:style/Theme.Material.Light.NoActionBar">
+		<item name="android:fontFamily">sans</item>
+		<item name="android:windowBackground">#F2F4F7</item>
+		<item name="android:statusBarColor">#F2F4F7</item>
+		<item name="android:navigationBarColor">#141414</item>
+		<item name="android:windowLightStatusBar">true</item>
+		<item name="android:colorAccent">#1D5FBF</item>
+	</style>
+</resources>
