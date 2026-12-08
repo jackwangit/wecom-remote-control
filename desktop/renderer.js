@@ -1,5 +1,6 @@
 const net = require('net');
 const { execSync } = require('child_process');
+const { clipboard } = require('electron');
 
 const VIDEO_PORT = 8765;
 const CONTROL_PORT = 8766;
@@ -15,6 +16,9 @@ const ctx = canvas.getContext('2d');
 const stage = document.getElementById('stage');
 const keyboardInput = document.getElementById('keyboardInput');
 const keyboardButton = document.getElementById('kbd');
+const keyboardPanel = document.getElementById('virtualKeyboard');
+const keyboardDraft = document.getElementById('keyboardDraft');
+const physicalKeyboard = document.getElementById('physicalKeyboard');
 let composing = false;
 
 function emojiCursor(emoji, hx, hy) {
@@ -39,11 +43,15 @@ function setStatus(text) {
 	console.log('[status]', text);
 }
 
+function controlReady() {
+	return controlSocket && !controlSocket.connecting && !controlSocket.destroyed;
+}
+
 function send(command) {
 	console.log('[send]', command.type, 'socket=', controlSocket ? (controlSocket.destroyed ? 'destroyed' : 'ok') : 'null');
-	if (controlSocket && !controlSocket.destroyed) {
-		controlSocket.write(JSON.stringify(command) + '\n');
-	}
+	if (!controlReady()) return false;
+	controlSocket.write(JSON.stringify(command) + '\n');
+	return true;
 }
 
 function stripStartCode(nal) {
@@ -231,7 +239,10 @@ function connect() {
 		scheduleReconnect();
 	});
 
-	controlSocket = net.connect(controlPort, ip, () => console.log('[control] connected'));
+	controlSocket = net.connect(controlPort, ip, () => {
+		keyboardMessage.textContent = '';
+		console.log('[control] connected');
+	});
 	controlSocket.on('error', e => console.log('[control] error', e.message));
 	controlSocket.on('close', () => {
 		console.log('[control] closed');
@@ -268,7 +279,7 @@ function toScreen(e) {
 
 canvas.addEventListener('mousedown', e => {
 	if (e.button !== 0) return;
-	if (keyboardButton.getAttribute('aria-pressed') === 'true' && controlSocket && !controlSocket.destroyed) {
+	if (controlReady() && physicalKeyboard.getAttribute('aria-pressed') === 'true') {
 		e.preventDefault();
 		keyboardInput.focus({ preventScroll: true });
 	}
@@ -386,12 +397,84 @@ document.getElementById('usb').addEventListener('click', () => {
 	}
 });
 
+const letterRows = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+const symbolRows = ['!@#$%^&*()', '-_+=[]{}<>', '.:,;?/\\|~`', '，。？！、：；'];
+const keyboardKeys = document.getElementById('virtualKeys');
+const keyboardCase = document.getElementById('keyboardCase');
+const keyboardSymbols = document.getElementById('keyboardSymbols');
+const keyboardMessage = document.getElementById('keyboardMessage');
+
+function renderVirtualKeys() {
+	const symbols = keyboardSymbols.getAttribute('aria-pressed') === 'true';
+	const uppercase = keyboardCase.getAttribute('aria-pressed') === 'true';
+	const rows = (symbols ? symbolRows : letterRows).map(characters => {
+		const row = document.createElement('div');
+		row.className = 'keyboard-row';
+		for (const character of uppercase ? characters.toUpperCase() : characters) {
+			const key = document.createElement('button');
+			key.type = 'button';
+			key.dataset.text = character;
+			key.textContent = character;
+			row.append(key);
+		}
+		return row;
+	});
+	keyboardCase.disabled = symbols;
+	keyboardKeys.replaceChildren(...rows);
+}
+
 keyboardButton.addEventListener('click', () => {
-	const enabled = keyboardButton.getAttribute('aria-pressed') !== 'true';
-	keyboardButton.setAttribute('aria-pressed', String(enabled));
-	keyboardButton.textContent = enabled ? '键盘:开' : '键盘:关';
+	keyboardPanel.hidden = !keyboardPanel.hidden;
+	keyboardButton.setAttribute('aria-expanded', String(!keyboardPanel.hidden));
+	keyboardMessage.textContent = '';
+});
+
+physicalKeyboard.addEventListener('click', () => {
+	const enabled = physicalKeyboard.getAttribute('aria-pressed') !== 'true';
+	physicalKeyboard.setAttribute('aria-pressed', String(enabled));
 	if (!enabled) keyboardInput.blur();
-	setStatus(enabled ? '键盘已开启。点击手机输入框后打字' : '键盘已关闭');
+});
+
+for (const toggle of [keyboardCase, keyboardSymbols]) {
+	toggle.addEventListener('click', () => {
+		toggle.setAttribute('aria-pressed', String(toggle.getAttribute('aria-pressed') !== 'true'));
+		renderVirtualKeys();
+	});
+}
+renderVirtualKeys();
+
+function sendVirtualKey(command) {
+	const sent = send(command);
+	keyboardMessage.textContent = sent ? '' : '手机未连接。请先点击 USB 或连接。';
+	return sent;
+}
+
+keyboardPanel.addEventListener('click', event => {
+	const key = event.target.closest('button');
+	if (key?.dataset.text !== undefined) {
+		sendVirtualKey({ type: 'type', text: key.dataset.text });
+	} else if (key?.dataset.direct === 'space') {
+		sendVirtualKey({ type: 'type', text: ' ' });
+	} else if (key?.dataset.direct) {
+		sendVirtualKey({ type: 'key', key: key.dataset.direct });
+	}
+});
+
+document.getElementById('keyboardPaste').addEventListener('click', () => {
+	const text = clipboard.readText();
+	if (text) {
+		keyboardDraft.setRangeText(text, keyboardDraft.selectionStart, keyboardDraft.selectionEnd, 'end');
+		keyboardDraft.focus();
+	}
+	keyboardMessage.textContent = text ? '' : '剪贴板里没有文字。';
+});
+
+document.getElementById('keyboardSend').addEventListener('click', () => {
+	if (!keyboardDraft.value) return;
+	if (sendVirtualKey({ type: 'type', text: keyboardDraft.value })) {
+		keyboardDraft.value = '';
+		keyboardMessage.textContent = '文字已发送。';
+	}
 });
 
 function sendKeyboardText() {
@@ -422,7 +505,7 @@ keyboardInput.addEventListener('keydown', e => {
 });
 
 window.addEventListener('keydown', e => {
-	if (e.key === 'Escape' && !composing && !e.isComposing && e.target !== ipInput) {
+	if (e.key === 'Escape' && !composing && !e.isComposing && e.target !== ipInput && !keyboardPanel.contains(e.target)) {
 		send({ type: 'back' });
 	}
 });

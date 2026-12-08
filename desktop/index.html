@@ -13,9 +13,32 @@
 		#bar button:disabled { cursor: default; }
 		#status { font-size: 12px; color: #9aa0a6; }
 		#hint { padding: 4px 8px; font-size: 11px; color: #9aa0a6; background: #1f2329; }
-		#stage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
+		#stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
 		#screen { background: #000; max-width: 100%; max-height: 100%; touch-action: none; }
 		#keyboardInput { position: absolute; left: 16px; bottom: 64px; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+		#virtualKeyboard { flex: 0 1 auto; overflow-y: auto; padding: 10px; background: #1f2329; border-top: 1px solid #3a3f47; }
+		.keyboard-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+		#keyboardHelp { margin: 0; color: #c1c8d2; font-size: 12px; }
+		.keyboard-row, .keyboard-composer { display: flex; gap: 4px; }
+		.keyboard-row + .keyboard-row { margin-top: 4px; }
+		#virtualKeys + .keyboard-row { margin-top: 4px; }
+		#virtualKeyboard button { min-height: 32px; border: 1px solid #424a56; border-radius: 5px; padding: 0 6px; background: #303641; color: #f1f3f6; font: inherit; font-size: 13px; cursor: pointer; }
+		#virtualKeyboard button:hover { background: #414b5a; }
+		#virtualKeyboard button:active { background: #536174; }
+		#virtualKeyboard button:focus-visible, #keyboardDraft:focus-visible { outline: 2px solid #8abafd; outline-offset: -2px; }
+		#virtualKeyboard button[aria-pressed="true"], #virtualKeyboard #keyboardSend { background: #1d5fbf; border-color: #1d5fbf; }
+		#virtualKeyboard button:disabled { opacity: .45; cursor: default; }
+		.keyboard-row button { flex: 1 1 0; min-width: 0; }
+		.keyboard-row button[data-direct="space"] { flex-grow: 3; }
+		.keyboard-composer { align-items: stretch; margin-top: 9px; }
+		#keyboardDraft { box-sizing: border-box; flex: 1; min-width: 0; resize: vertical; min-height: 42px; max-height: 96px; padding: 6px 8px; border: 1px solid #424a56; border-radius: 5px; background: #14161a; color: inherit; font: inherit; font-size: 13px; }
+		#keyboardMessage { min-height: 16px; margin: 4px 0 0; color: #c1c8d2; font-size: 12px; }
+		@media (max-height: 620px) {
+			#virtualKeyboard { padding: 6px 10px; }
+			#virtualKeyboard button { min-height: 28px; }
+			.keyboard-toolbar { margin-bottom: 5px; }
+			.keyboard-composer { margin-top: 6px; }
+		}
 		.fab {
 			position: absolute; z-index: 10; padding: 10px 16px; border-radius: 20px;
 			background: rgba(20, 22, 26, 0.45); color: #fff; border: 1px solid rgba(255,255,255,0.25);
@@ -32,19 +55,39 @@
 		<button id="connect">连接</button>
 		<button id="disconnect" disabled>断开</button>
 		<button id="usb">USB</button>
-		<button id="kbd" aria-pressed="true">键盘:开</button>
+		<button id="kbd" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
 		<button id="recents">最近</button>
 		<button id="wake">唤醒</button>
 		<button id="unlock">解锁</button>
 		<span id="status">未连接</span>
 	</div>
-	<div id="hint">点击手机输入框后可用电脑键盘输入或粘贴。按住长按，拖动滑动，滚轮翻页，右键返回。悬浮按钮可拖动。</div>
+	<div id="hint">点击手机输入框后可用实体键盘，或打开「虚拟键盘」。右键返回，滚轮翻页。</div>
 	<div id="stage">
 		<canvas id="screen" width="720" height="1600"></canvas>
 		<textarea id="keyboardInput" aria-label="手机键盘输入" tabindex="-1" autocomplete="off" spellcheck="false"></textarea>
 		<div class="fab" id="fabBack" style="left:16px; bottom:16px;">返回</div>
 		<div class="fab" id="fabHome" style="right:16px; bottom:16px;">主页</div>
 	</div>
+	<section id="virtualKeyboard" aria-label="虚拟键盘" hidden>
+		<div class="keyboard-toolbar">
+			<p id="keyboardHelp">先点击手机输入框，再点击下面的键。</p>
+			<button type="button" id="physicalKeyboard" aria-pressed="true">实体键盘</button>
+		</div>
+		<div id="virtualKeys"></div>
+		<div class="keyboard-row">
+			<button type="button" id="keyboardCase" aria-pressed="false">大写</button>
+			<button type="button" id="keyboardSymbols" aria-pressed="false">符号</button>
+			<button type="button" data-direct="space">空格</button>
+			<button type="button" data-direct="backspace">退格</button>
+			<button type="button" data-direct="enter">回车</button>
+		</div>
+		<div class="keyboard-composer">
+			<textarea id="keyboardDraft" aria-label="待发送文字" rows="2" placeholder="输入或粘贴中文" spellcheck="false"></textarea>
+			<button type="button" id="keyboardPaste">粘贴</button>
+			<button type="button" id="keyboardSend">发到手机</button>
+		</div>
+		<p id="keyboardMessage" role="status"></p>
+	</section>
 	<script src="renderer.js"></script>
 </body>
 </html>
