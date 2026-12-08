@@ -15,6 +15,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -206,6 +207,52 @@ public class MainActivity extends Activity {
 		LinearLayout.LayoutParams remotePosition = new LinearLayout.LayoutParams(-2, -2);
 		remotePosition.topMargin = dp(8);
 		page.addView(remote, remotePosition);
+		LanPairingSettings lan = new LanPairingSettings(this);
+		Button pairing = button(lan.configured() ? "修改局域网配对码" : "设置局域网配对码", false);
+		pairing.setOnClickListener(view -> editPairingPin(lan));
+		add(page, pairing, 8);
+		add(page, text("设置四位配对码并开启远程投屏后，电脑可以在局域网内找到这部手机。", 13, MUTED, false), 6);
+	}
+
+	private void editPairingPin(LanPairingSettings settings) {
+		EditText input = new EditText(this);
+		input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+		input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+		input.setHint("四位数字");
+		AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("局域网配对码")
+			.setView(input).setPositiveButton("保存", null).setNegativeButton("取消", null);
+		if (settings.configured()) {
+			builder.setNeutralButton("关闭局域网连接", (dialog, which) -> {
+				settings.clear();
+				render();
+			});
+		}
+		AlertDialog dialog = builder.show();
+		Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+		save.setOnClickListener(view -> {
+			String pin = input.getText().toString();
+			if (!pin.matches("[0-9]{4}")) {
+				input.setError("请输入四位数字");
+				return;
+			}
+			save.setEnabled(false);
+			new Thread(() -> {
+				try {
+					settings.save(pin);
+					runOnUiThread(() -> {
+						if (isDestroyed()) return;
+						dialog.dismiss();
+						render();
+					});
+				} catch (Exception error) {
+					runOnUiThread(() -> {
+						if (isDestroyed()) return;
+						save.setEnabled(true);
+						input.setError("无法保存，请重试");
+					});
+				}
+			}, "rc-save-pairing").start();
+		});
 	}
 
 	private void startRemoteCapture() {
@@ -225,7 +272,7 @@ public class MainActivity extends Activity {
 				.putExtra("resultCode", resultCode)
 				.putExtra("data", data);
 			startForegroundService(service);
-			Toast.makeText(this, "投屏已启动：端口 8765/8766，手机IP见通知", Toast.LENGTH_LONG).show();
+			Toast.makeText(this, "投屏已启动，可从电脑连接", Toast.LENGTH_LONG).show();
 		} else {
 			Toast.makeText(this, "未授权屏幕采集", Toast.LENGTH_SHORT).show();
 		}

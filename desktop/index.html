@@ -7,10 +7,14 @@
 		:root { color-scheme: dark; }
 		body { margin: 0; background: #14161a; color: #e6e6e6; font-family: "Segoe UI", sans-serif; display: flex; flex-direction: column; height: 100vh; }
 		#bar { display: flex; gap: 8px; align-items: center; padding: 8px; background: #1f2329; flex-wrap: wrap; }
-		#bar input { background: #14161a; color: #e6e6e6; border: 1px solid #3a3f47; border-radius: 6px; padding: 6px 8px; width: 130px; }
-		#bar button { background: #1d5fbf; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
-		#bar button:disabled, #bar button[aria-pressed="false"] { background: #3a3f47; }
-		#bar button:disabled { cursor: default; }
+		#lanControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0; background: #1f2329; }
+		#lanControls input, #devices { box-sizing: border-box; min-height: 32px; background: #14161a; color: #e6e6e6; border: 1px solid #3a3f47; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; }
+		#devices { flex: 1 1 150px; min-width: 0; }
+		#ip { width: 112px; }
+		#lanPin { width: 88px; }
+		#lanControls button, #bar button { background: #1d5fbf; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; min-height: 32px; cursor: pointer; }
+		#lanControls button:disabled, #bar button:disabled { background: #3a3f47; cursor: default; }
+		#discoveryStatus { flex-basis: 100%; color: #c1c8d2; font-size: 12px; }
 		#status { font-size: 12px; color: #9aa0a6; }
 		#hint { padding: 4px 8px; font-size: 11px; color: #9aa0a6; background: #1f2329; }
 		#stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
@@ -50,9 +54,15 @@
 	</style>
 </head>
 <body>
+	<div id="lanControls" aria-label="局域网连接">
+		<select id="devices" aria-label="局域网手机"><option value="">选择局域网手机</option></select>
+		<button id="discover" type="button">找手机</button>
+		<input id="ip" aria-label="手机 IP 地址" placeholder="手动填写 IP" autocomplete="off" />
+		<input id="lanPin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="四位配对码" placeholder="四位配对码" />
+		<span id="discoveryStatus" role="status"></span>
+	</div>
 	<div id="bar">
-		<input id="ip" placeholder="手机局域网地址" />
-		<button id="connect">连接</button>
+		<button id="connect">局域网连接</button>
 		<button id="disconnect" disabled>断开</button>
 		<button id="usb">USB</button>
 		<button id="kbd" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>

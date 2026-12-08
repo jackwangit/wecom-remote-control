@@ -7,6 +7,7 @@ import android.app.Service;
 import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
@@ -20,6 +21,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Surface;
@@ -30,9 +32,11 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -58,13 +62,22 @@ public class RemoteControlService extends Service {
 	private int screenHeight;
 
 	private final List<Socket> videoClients = new CopyOnWriteArrayList<>();
-	private ServerSocket videoServer;
-	private ServerSocket controlServer;
+	private final List<ServerSocket> usbServers = new ArrayList<>();
 	private Thread encoderThread;
-	private Thread videoAcceptThread;
-	private Thread controlAcceptThread;
 	private WifiManager.WifiLock wifiLock;
 	private PowerManager.WakeLock cpuLock;
+	private LanPairingSettings pairing;
+	private LanRemoteServer lanServer;
+	private final SharedPreferences.OnSharedPreferenceChangeListener pairingChanged = (preferences, key) -> {
+		if (LanPairingSettings.CREDENTIALS.equals(key)) refreshLanServer();
+	};
+
+	@Override
+	public void onCreate() {
+		super.onCreate();
+		pairing = new LanPairingSettings(this);
+		pairing.preferences().registerOnSharedPreferenceChangeListener(pairingChanged);
+	}
 
 	@Override
 	public int onStartCommand(Intent intent, int flags, int startId) {
@@ -86,6 +99,7 @@ public class RemoteControlService extends Service {
 			Intent data = intent.getParcelableExtra("data");
 			try {
 				startCapture(resultCode, data);
+				refreshLanServer();
 			} catch (Exception error) {
 				Log.e(TAG, "startCapture failed (control still active)", error);
 			}
@@ -101,7 +115,7 @@ public class RemoteControlService extends Service {
 		}
 		Notification notification = new Notification.Builder(this, CHANNEL)
 			.setContentTitle("远程投屏运行中")
-			.setContentText("视频端口 " + VIDEO_PORT + " · 控制端口 " + CONTROL_PORT)
+			.setContentText("可通过 USB 或局域网配对连接")
 			.setSmallIcon(R.drawable.ic_timer)
 			.setOngoing(true)
 			.build();
@@ -216,19 +230,69 @@ public class RemoteControlService extends Service {
 	}
 
 	private void startServers() throws Exception {
-		if (videoServer != null && !videoServer.isClosed()) {
+		if (!usbServers.isEmpty()) {
 			return;
 		}
-		videoServer = new ServerSocket(VIDEO_PORT);
-		controlServer = new ServerSocket(CONTROL_PORT);
-		videoAcceptThread = new Thread(this::acceptVideo, "rc-video");
-		controlAcceptThread = new Thread(this::acceptControl, "rc-control");
-		videoAcceptThread.start();
-		controlAcceptThread.start();
-		Log.i(TAG, "servers listening " + VIDEO_PORT + "/" + CONTROL_PORT);
+		Exception lastError = null;
+		for (String address : new String[]{"127.0.0.1", "::1"}) {
+			try {
+				startUsbListeners(InetAddress.getByName(address));
+			} catch (Exception error) {
+				lastError = error;
+			}
+		}
+		if (usbServers.isEmpty() && lastError != null) throw lastError;
 	}
 
-	private void acceptVideo() {
+	private void startUsbListeners(InetAddress loopback) throws Exception {
+		ServerSocket videoServer = new ServerSocket(VIDEO_PORT, 16, loopback);
+		ServerSocket controlServer;
+		try {
+			controlServer = new ServerSocket(CONTROL_PORT, 16, loopback);
+		} catch (Exception error) {
+			closeServer(videoServer);
+			throw error;
+		}
+		usbServers.add(videoServer);
+		usbServers.add(controlServer);
+		new Thread(() -> acceptVideo(videoServer), "rc-video").start();
+		new Thread(() -> acceptControl(controlServer), "rc-control").start();
+		Log.i(TAG, "USB servers listening on " + loopback.getHostAddress());
+	}
+
+	private void refreshLanServer() {
+		if (lanServer != null) {
+			lanServer.close();
+			lanServer = null;
+		}
+		if (!running || projection == null || encoderThread == null || !pairing.configured()) return;
+		try {
+			LanPairingSettings.Credentials credentials = pairing.load();
+			if (credentials == null) return;
+			String name = Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME);
+			if (name == null || name.trim().isEmpty()) name = Build.MODEL;
+			name = name.substring(0, Math.min(60, name.length()));
+			lanServer = new LanRemoteServer(credentials, name, this::handleLanChannel);
+		} catch (Exception error) {
+			Log.w(TAG, "LAN pairing unavailable", error);
+		}
+	}
+
+	private void handleLanChannel(String channel, Socket socket, BufferedReader reader) throws Exception {
+		if ("control".equals(channel)) {
+			handleControlCommands(reader);
+			return;
+		}
+		sendConfig(socket);
+		videoClients.add(socket);
+		try {
+			reader.read();
+		} finally {
+			videoClients.remove(socket);
+		}
+	}
+
+	private void acceptVideo(ServerSocket videoServer) {
 		while (running) {
 			try {
 				Socket socket = videoServer.accept();
@@ -286,7 +350,7 @@ public class RemoteControlService extends Service {
 		out.flush();
 	}
 
-	private void acceptControl() {
+	private void acceptControl(ServerSocket controlServer) {
 		while (running) {
 			try {
 				Socket socket = controlServer.accept();
@@ -304,41 +368,45 @@ public class RemoteControlService extends Service {
 
 	private void handleControl(Socket socket) {
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"))) {
-			String line;
-			while (running && (line = reader.readLine()) != null) {
-				JSONObject command = new JSONObject(line);
-				String type = command.optString("type");
-				Log.i(TAG, "control cmd type=" + type);
-				if ("tap".equals(type)) {
-					LaunchService.remoteTap((float) command.getDouble("x"), (float) command.getDouble("y"));
-				} else if ("swipe".equals(type)) {
-					LaunchService.remoteSwipe((float) command.getDouble("x1"), (float) command.getDouble("y1"),
-						(float) command.getDouble("x2"), (float) command.getDouble("y2"), command.optLong("duration", 300));
-				} else if ("hold".equals(type)) {
-					LaunchService.remoteHold((float) command.getDouble("x"), (float) command.getDouble("y"), command.optLong("duration", 600));
-				} else if ("back".equals(type)) {
-					LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-				} else if ("home".equals(type)) {
-					LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
-				} else if ("recents".equals(type)) {
-					LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
-				} else if ("wake".equals(type)) {
-					LaunchService.remoteWake();
-				} else if ("unlock".equals(type)) {
-					LaunchService.remoteUnlock();
-				} else if ("wheel".equals(type)) {
-					LaunchService.remoteWheel((float) command.getDouble("x"), (float) command.getDouble("y"),
-						command.optInt("dx", 0), command.optInt("dy", 0));
-				} else if ("type".equals(type)) {
-					LaunchService.remoteType(command.optString("text", ""));
-				} else if ("key".equals(type)) {
-					LaunchService.remoteKey(command.optString("key", ""));
-				}
-			}
+			handleControlCommands(reader);
 		} catch (Exception error) {
 			Log.w(TAG, "control client error", error);
 		} finally {
 			closeQuietly(socket);
+		}
+	}
+
+	private void handleControlCommands(BufferedReader reader) throws Exception {
+		String line;
+		while (running && (line = reader.readLine()) != null) {
+			JSONObject command = new JSONObject(line);
+			String type = command.optString("type");
+			Log.i(TAG, "control cmd type=" + type);
+			if ("tap".equals(type)) {
+				LaunchService.remoteTap((float) command.getDouble("x"), (float) command.getDouble("y"));
+			} else if ("swipe".equals(type)) {
+				LaunchService.remoteSwipe((float) command.getDouble("x1"), (float) command.getDouble("y1"),
+					(float) command.getDouble("x2"), (float) command.getDouble("y2"), command.optLong("duration", 300));
+			} else if ("hold".equals(type)) {
+				LaunchService.remoteHold((float) command.getDouble("x"), (float) command.getDouble("y"), command.optLong("duration", 600));
+			} else if ("back".equals(type)) {
+				LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+			} else if ("home".equals(type)) {
+				LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+			} else if ("recents".equals(type)) {
+				LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
+			} else if ("wake".equals(type)) {
+				LaunchService.remoteWake();
+			} else if ("unlock".equals(type)) {
+				LaunchService.remoteUnlock();
+			} else if ("wheel".equals(type)) {
+				LaunchService.remoteWheel((float) command.getDouble("x"), (float) command.getDouble("y"),
+					command.optInt("dx", 0), command.optInt("dy", 0));
+			} else if ("type".equals(type)) {
+				LaunchService.remoteType(command.optString("text", ""));
+			} else if ("key".equals(type)) {
+				LaunchService.remoteKey(command.optString("key", ""));
+			}
 		}
 	}
 
@@ -352,6 +420,8 @@ public class RemoteControlService extends Service {
 	@Override
 	public void onDestroy() {
 		running = false;
+		pairing.preferences().unregisterOnSharedPreferenceChangeListener(pairingChanged);
+		if (lanServer != null) lanServer.close();
 		if (wifiLock != null && wifiLock.isHeld()) {
 			wifiLock.release();
 		}
@@ -362,8 +432,8 @@ public class RemoteControlService extends Service {
 			closeQuietly(socket);
 		}
 		videoClients.clear();
-		closeServer(videoServer);
-		closeServer(controlServer);
+		for (ServerSocket server : usbServers) closeServer(server);
+		usbServers.clear();
 		if (virtualDisplay != null) {
 			virtualDisplay.release();
 		}

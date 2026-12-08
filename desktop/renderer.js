@@ -1,15 +1,19 @@
 const net = require('net');
 const { execSync } = require('child_process');
 const { clipboard } = require('electron');
+const { discoverPhones, pairChannel } = require('./lan');
 
-const VIDEO_PORT = 8765;
-const CONTROL_PORT = 8766;
-let videoPort = VIDEO_PORT;
-let controlPort = CONTROL_PORT;
+const USB_VIDEO_PORT = 28765;
+const USB_CONTROL_PORT = 28766;
 
 const ipInput = document.getElementById('ip');
+const pinInput = document.getElementById('lanPin');
+const devices = document.getElementById('devices');
+const discoverButton = document.getElementById('discover');
+const discoveryStatus = document.getElementById('discoveryStatus');
 const connectBtn = document.getElementById('connect');
 const disconnectBtn = document.getElementById('disconnect');
+const usbBtn = document.getElementById('usb');
 const statusEl = document.getElementById('status');
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
@@ -190,8 +194,9 @@ function handleFrame(payload) {
 	}
 }
 
-let manualDisconnect = false;
+let usbConnection = false;
 let reconnectTimer = null;
+let pairingAttempt = null;
 
 function cleanupSockets() {
 	if (videoSocket) { videoSocket.removeAllListeners(); videoSocket.destroy(); videoSocket = null; }
@@ -200,27 +205,22 @@ function cleanupSockets() {
 }
 
 function scheduleReconnect() {
-	if (manualDisconnect) return;
 	clearTimeout(reconnectTimer);
-	reconnectTimer = setTimeout(connect, 2000);
+	reconnectTimer = setTimeout(openUsbSockets, 2000);
 }
 
-function connect() {
-	const ip = ipInput.value.trim();
-	if (!ip) {
-		setStatus('请输入手机局域网地址，或点击 USB');
-		return;
-	}
-	clearTimeout(reconnectTimer);
-	manualDisconnect = false;
-	cleanupSockets();
-	setStatus('连接中 ' + ip + ' ...');
+function attachSockets(video, control) {
+	videoSocket = video;
+	controlSocket = control;
 	let buffer = Buffer.alloc(0);
-	videoSocket = net.connect(videoPort, ip, () => setStatus('视频通道已连，等待画面...'));
-	videoSocket.on('data', chunk => {
+	video.on('data', chunk => {
 		buffer = Buffer.concat([buffer, chunk]);
 		while (buffer.length >= 4) {
 			const len = buffer.readUInt32BE(0);
+			if (len < 1 || len > 8_000_000) {
+				disconnect('视频数据无效，请重新连接');
+				return;
+			}
 			if (buffer.length < 4 + len) break;
 			const message = buffer.subarray(4, 4 + len);
 			buffer = buffer.subarray(4 + len);
@@ -233,34 +233,101 @@ function connect() {
 			}
 		}
 	});
-	videoSocket.on('error', e => setStatus('视频错误: ' + e.message));
-	videoSocket.on('close', () => {
-		setStatus('视频通道断开，重连中...');
-		scheduleReconnect();
-	});
-
-	controlSocket = net.connect(controlPort, ip, () => {
-		keyboardMessage.textContent = '';
-		console.log('[control] connected');
-	});
-	controlSocket.on('error', e => console.log('[control] error', e.message));
-	controlSocket.on('close', () => {
-		console.log('[control] closed');
-		if (!manualDisconnect) scheduleReconnect();
-	});
-
-	connectBtn.disabled = true;
-	disconnectBtn.disabled = false;
+	for (const socket of [video, control]) {
+		socket.on('error', error => console.log('[socket]', error.message));
+		socket.on('close', () => {
+			if (usbConnection) {
+				setStatus('USB 已断开，正在重连');
+				scheduleReconnect();
+			} else {
+				disconnect('局域网连接已断开，请重新配对');
+			}
+		});
+	}
 }
 
-function disconnect() {
-	manualDisconnect = true;
+function setConnectedControls(active) {
+	connectBtn.disabled = active;
+	usbBtn.disabled = active;
+	disconnectBtn.disabled = !active;
+}
+
+function disconnect(message = '未连接') {
+	usbConnection = false;
+	pairingAttempt?.abort();
+	pairingAttempt = null;
 	clearTimeout(reconnectTimer);
 	cleanupSockets();
 	keyboardInput.blur();
-	connectBtn.disabled = false;
-	disconnectBtn.disabled = true;
-	setStatus('未连接');
+	setConnectedControls(false);
+	setStatus(message);
+}
+
+function openUsbSockets() {
+	cleanupSockets();
+	const video = net.connect(USB_VIDEO_PORT, '127.0.0.1', () => setStatus('USB 已连接，等待画面'));
+	const control = net.connect(USB_CONTROL_PORT, '127.0.0.1', () => { keyboardMessage.textContent = ''; });
+	attachSockets(video, control);
+}
+
+async function connectLan() {
+	const host = ipInput.value.trim();
+	const pin = pinInput.value;
+	if (!net.isIP(host)) {
+		setStatus('请选择手机，或填写手机 IP 地址');
+		return;
+	}
+	if (!/^[0-9]{4}$/.test(pin)) {
+		setStatus('请输入手机端设置的四位配对码');
+		pinInput.focus();
+		return;
+	}
+	const attempt = new AbortController();
+	pairingAttempt = attempt;
+	setConnectedControls(true);
+	setStatus('正在配对 ' + host);
+	let control;
+	let video;
+	try {
+		const pairedControl = await pairChannel(host, pin, 'control', attempt.signal);
+		control = pairedControl.socket;
+		video = (await pairChannel(host, pin, 'video', attempt.signal, pairedControl.fingerprint)).socket;
+		if (attempt.signal.aborted || control.destroyed || video.destroyed) throw new Error('连接已关闭');
+		attachSockets(video, control);
+		control.write('{"type":"ready"}\n');
+		video.write('{"type":"ready"}\n');
+		pinInput.value = '';
+		keyboardMessage.textContent = '';
+		setStatus('局域网已配对，等待画面');
+	} catch (error) {
+		control?.destroy();
+		video?.destroy();
+		if (!attempt.signal.aborted) disconnect(error.message);
+	} finally {
+		if (pairingAttempt === attempt) pairingAttempt = null;
+	}
+}
+
+async function findPhones() {
+	discoverButton.disabled = true;
+	discoveryStatus.textContent = '正在寻找已开启远程投屏的手机…';
+	try {
+		const found = await discoverPhones();
+		devices.replaceChildren(new Option('选择局域网手机', ''));
+		for (const { address, name } of found) devices.add(new Option(name + ' · ' + address, address));
+		if (found.some(device => device.address === ipInput.value)) {
+			devices.value = ipInput.value;
+		} else if (found.length === 1 && !ipInput.value) {
+			devices.value = found[0].address;
+			ipInput.value = devices.value;
+		}
+		discoveryStatus.textContent = found.length ? '选择手机后输入四位配对码。'
+			: '未找到手机。请确认同一局域网，且手机已设置配对码并开启远程投屏。';
+	} catch (error) {
+		discoveryStatus.textContent = '搜索失败，请重试或手动输入 IP。';
+	} finally {
+		discoverButton.disabled = false;
+	}
 }
 
 let downPos = null;
@@ -383,15 +450,14 @@ document.getElementById('recents').addEventListener('click', () => send({ type: 
 document.getElementById('wake').addEventListener('click', () => send({ type: 'wake' }));
 document.getElementById('unlock').addEventListener('click', () => send({ type: 'unlock' }));
 
-document.getElementById('usb').addEventListener('click', () => {
+usbBtn.addEventListener('click', () => {
 	try {
 		execSync('adb forward tcp:28765 tcp:8765', { stdio: 'ignore' });
 		execSync('adb forward tcp:28766 tcp:8766', { stdio: 'ignore' });
-		videoPort = 28765;
-		controlPort = 28766;
-		ipInput.value = '127.0.0.1';
-		setStatus('USB 转发已建立，连接中...');
-		connect();
+		usbConnection = true;
+		setConnectedControls(true);
+		setStatus('USB 转发已建立，正在连接');
+		openUsbSockets();
 	} catch (e) {
 		setStatus('USB 失败: ' + e.message);
 	}
@@ -505,14 +571,17 @@ keyboardInput.addEventListener('keydown', e => {
 });
 
 window.addEventListener('keydown', e => {
-	if (e.key === 'Escape' && !composing && !e.isComposing && e.target !== ipInput && !keyboardPanel.contains(e.target)) {
+	if (e.key === 'Escape' && !composing && !e.isComposing && !document.getElementById('lanControls').contains(e.target) && !keyboardPanel.contains(e.target)) {
 		send({ type: 'back' });
 	}
 });
 
-connectBtn.addEventListener('click', () => {
-	videoPort = VIDEO_PORT;
-	controlPort = CONTROL_PORT;
-	connect();
+connectBtn.addEventListener('click', connectLan);
+disconnectBtn.addEventListener('click', () => disconnect());
+discoverButton.addEventListener('click', findPhones);
+devices.addEventListener('change', () => { ipInput.value = devices.value; });
+ipInput.addEventListener('input', () => { devices.value = ipInput.value.trim(); });
+pinInput.addEventListener('keydown', event => {
+	if (event.key === 'Enter' && !connectBtn.disabled) connectLan();
 });
-disconnectBtn.addEventListener('click', disconnect);
+findPhones();
