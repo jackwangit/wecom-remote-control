@@ -208,10 +208,14 @@ public class MainActivity extends Activity {
 		remotePosition.topMargin = dp(8);
 		page.addView(remote, remotePosition);
 		LanPairingSettings lan = new LanPairingSettings(this);
-		Button pairing = button(lan.configured() ? "修改局域网配对码" : "设置局域网配对码", false);
+		String pairingLabel = lan.configured() ? "修改局域网配对码" : "设置局域网配对码";
+		if (lan.needsNewPin()) pairingLabel = "重新保存局域网配对码";
+		Button pairing = button(pairingLabel, false);
 		pairing.setOnClickListener(view -> editPairingPin(lan));
 		add(page, pairing, 8);
-		add(page, text("设置四位配对码并开启远程投屏后，电脑可以在局域网内找到这部手机。", 13, MUTED, false), 6);
+		String pairingHint = lan.needsNewPin() ? "升级后需要重新保存一次四位配对码，可以继续使用原配对码。"
+			: "设置四位配对码并开启远程投屏后，电脑可以在局域网内找到这部手机。";
+		add(page, text(pairingHint, 13, MUTED, false), 6);
 	}
 
 	private void editPairingPin(LanPairingSettings settings) {
@@ -221,7 +225,7 @@ public class MainActivity extends Activity {
 		input.setHint("四位数字");
 		AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("局域网配对码")
 			.setView(input).setPositiveButton("保存", null).setNegativeButton("取消", null);
-		if (settings.configured()) {
+		if (settings.configured() || settings.needsNewPin()) {
 			builder.setNeutralButton("关闭局域网连接", (dialog, which) -> {
 				settings.clear();
 				render();

@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 
@@ -115,7 +116,12 @@ final class LanRemoteServer implements AutoCloseable {
 			new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
 			socket.setTcpNoDelay(true);
 			socket.setSoTimeout(AUTH_TIMEOUT_MS);
-			socket.startHandshake();
+			try {
+				socket.startHandshake();
+			} catch (SSLException error) {
+				if (running) Log.d(TaskScheduler.LOG_TAG, "LAN TLS handshake failed: " + error.getMessage());
+				return;
+			}
 			long deadline = SystemClock.elapsedRealtime() + AUTH_TIMEOUT_MS;
 			JSONObject hello = readMessage(socket, reader, deadline);
 			String channel = hello.optString("channel");

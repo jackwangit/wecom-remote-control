@@ -12,6 +12,7 @@ import java.math.BigInteger;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.MessageDigest;
+import java.security.spec.ECGenParameterSpec;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -21,7 +22,8 @@ final class LanPairingSettings {
 	static final String CREDENTIALS = "credentials";
 	static final String IDENTITY = "WeComRemote-LAN-v1";
 	static final SRP6CryptoParams SRP = SRP6CryptoParams.getInstance(2048, "SHA-256");
-	private static final String ALIAS = "wecom-remote-lan-tls";
+	private static final String ALIAS = "wecom-remote-lan-tls-v2";
+	private static final String CREDENTIAL_VERSION = "2:";
 	private static final String PROVIDER = "AndroidKeyStore";
 	private final SharedPreferences preferences;
 
@@ -34,7 +36,11 @@ final class LanPairingSettings {
 	}
 
 	boolean configured() {
-		return preferences.contains(CREDENTIALS);
+		return preferences.getString(CREDENTIALS, "").startsWith(CREDENTIAL_VERSION);
+	}
+
+	boolean needsNewPin() {
+		return preferences.contains(CREDENTIALS) && !configured();
 	}
 
 	void save(String pin) throws Exception {
@@ -43,11 +49,11 @@ final class LanPairingSettings {
 		}
 		KeyStore keys = loadKeyStore();
 		if (!keys.containsAlias(ALIAS)) {
-			KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, PROVIDER);
+			KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, PROVIDER);
 			generator.initialize(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
-				.setKeySize(2048)
-				.setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-				.setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+				.setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+				// Conscrypt can hash the TLS transcript before it calls the KeyStore signer.
+				.setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
 				.setCertificateSubject(new X500Principal("CN=WeComRemote"))
 				.build());
 			generator.generateKeyPair();
@@ -59,7 +65,7 @@ final class LanPairingSettings {
 		// The verifier is specific to the certificate presented by this phone.
 		BigInteger verifier = generator.generateVerifier(salt, IDENTITY, fingerprint + ":" + pin);
 		preferences.edit().putString(CREDENTIALS,
-			fingerprint + ":" + salt.toString(16) + ":" + verifier.toString(16)).apply();
+			CREDENTIAL_VERSION + fingerprint + ":" + salt.toString(16) + ":" + verifier.toString(16)).apply();
 	}
 
 	void clear() {
@@ -68,10 +74,10 @@ final class LanPairingSettings {
 
 	Credentials load() throws Exception {
 		String stored = preferences.getString(CREDENTIALS, "");
-		if (stored.isEmpty()) {
+		if (!stored.startsWith(CREDENTIAL_VERSION)) {
 			return null;
 		}
-		String[] fields = stored.split(":");
+		String[] fields = stored.substring(CREDENTIAL_VERSION.length()).split(":");
 		KeyStore keys = loadKeyStore();
 		if (fields.length != 3 || !keys.containsAlias(ALIAS) || !fields[0].equals(fingerprint(keys))) {
 			throw new IllegalStateException("Pairing credentials must be set again");
