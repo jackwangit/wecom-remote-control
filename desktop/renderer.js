@@ -13,6 +13,9 @@ const statusEl = document.getElementById('status');
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
 const stage = document.getElementById('stage');
+const keyboardInput = document.getElementById('keyboardInput');
+const keyboardButton = document.getElementById('kbd');
+let composing = false;
 
 function emojiCursor(emoji, hx, hy) {
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><text y="26" font-size="26">${emoji}</text></svg>`;
@@ -195,10 +198,14 @@ function scheduleReconnect() {
 }
 
 function connect() {
+	const ip = ipInput.value.trim();
+	if (!ip) {
+		setStatus('请输入手机局域网地址，或点击 USB');
+		return;
+	}
 	clearTimeout(reconnectTimer);
 	manualDisconnect = false;
 	cleanupSockets();
-	const ip = ipInput.value.trim();
 	setStatus('连接中 ' + ip + ' ...');
 	let buffer = Buffer.alloc(0);
 	videoSocket = net.connect(videoPort, ip, () => setStatus('视频通道已连，等待画面...'));
@@ -239,6 +246,7 @@ function disconnect() {
 	manualDisconnect = true;
 	clearTimeout(reconnectTimer);
 	cleanupSockets();
+	keyboardInput.blur();
 	connectBtn.disabled = false;
 	disconnectBtn.disabled = true;
 	setStatus('未连接');
@@ -260,6 +268,10 @@ function toScreen(e) {
 
 canvas.addEventListener('mousedown', e => {
 	if (e.button !== 0) return;
+	if (keyboardButton.getAttribute('aria-pressed') === 'true' && controlSocket && !controlSocket.destroyed) {
+		e.preventDefault();
+		keyboardInput.focus({ preventScroll: true });
+	}
 	canvas.style.cursor = FINGER_CURSOR;
 	downPos = toScreen(e);
 	downTime = Date.now();
@@ -374,28 +386,43 @@ document.getElementById('usb').addEventListener('click', () => {
 	}
 });
 
-let keyboardMode = false;
-const kbdBtn = document.getElementById('kbd');
-kbdBtn.addEventListener('click', () => {
-	keyboardMode = !keyboardMode;
-	kbdBtn.textContent = keyboardMode ? '键盘:开' : '键盘:关';
-	kbdBtn.style.background = keyboardMode ? '#1d5fbf' : '';
-	setStatus(keyboardMode ? '键盘输入已开启（点击手机输入框后打字）' : '键盘输入已关闭');
+keyboardButton.addEventListener('click', () => {
+	const enabled = keyboardButton.getAttribute('aria-pressed') !== 'true';
+	keyboardButton.setAttribute('aria-pressed', String(enabled));
+	keyboardButton.textContent = enabled ? '键盘:开' : '键盘:关';
+	if (!enabled) keyboardInput.blur();
+	setStatus(enabled ? '键盘已开启。点击手机输入框后打字' : '键盘已关闭');
+});
+
+function sendKeyboardText() {
+	const value = keyboardInput.value;
+	keyboardInput.value = '';
+	if (value) send({ type: 'type', text: value });
+}
+
+keyboardInput.addEventListener('compositionstart', () => { composing = true; });
+keyboardInput.addEventListener('compositionend', e => {
+	composing = false;
+	if (!e.data) keyboardInput.value = '';
+	setTimeout(() => {
+		if (!composing) sendKeyboardText();
+	}, 0);
+});
+keyboardInput.addEventListener('input', e => {
+	if (!composing && !e.isComposing) sendKeyboardText();
+});
+
+keyboardInput.addEventListener('keydown', e => {
+	if (composing || e.isComposing) return;
+	if (e.key === 'Backspace' || e.key === 'Enter') {
+		e.preventDefault();
+		sendKeyboardText();
+		send({ type: 'key', key: e.key.toLowerCase() });
+	}
 });
 
 window.addEventListener('keydown', e => {
-	if (keyboardMode) {
-		if (e.key === 'Backspace') {
-			send({ type: 'key', key: 'backspace' });
-			e.preventDefault();
-		} else if (e.key === 'Enter') {
-			send({ type: 'key', key: 'enter' });
-			e.preventDefault();
-		} else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-			send({ type: 'type', text: e.key });
-			e.preventDefault();
-		}
-	} else if (e.key === 'Escape') {
+	if (e.key === 'Escape' && !composing && !e.isComposing && e.target !== ipInput) {
 		send({ type: 'back' });
 	}
 });
@@ -406,5 +433,3 @@ connectBtn.addEventListener('click', () => {
 	connect();
 });
 disconnectBtn.addEventListener('click', disconnect);
-
-setTimeout(connect, 800);

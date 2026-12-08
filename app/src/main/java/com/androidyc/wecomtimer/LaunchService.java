@@ -6,6 +6,8 @@ import android.app.KeyguardManager;
 import android.content.Intent;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.icu.text.BreakIterator;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
@@ -24,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LaunchService extends AccessibilityService {
 	private static final String ICON = "企业微信";
 	private static final int MAX_PAGES = 5;
-	private static LaunchService connected;
+	private static volatile LaunchService connected;
 
 	private final ExecutorService worker = Executors.newSingleThreadExecutor();
 	private final AtomicBoolean running = new AtomicBoolean(false);
@@ -146,72 +148,84 @@ public class LaunchService extends AccessibilityService {
 	}
 
 	static void remoteType(String text) {
-		LaunchService service = connected;
-		if (service == null || text == null || text.isEmpty()) {
+		if (text == null || text.isEmpty()) {
 			return;
 		}
-		AccessibilityNodeInfo root = service.getRootInActiveWindow();
-		if (root == null) {
+		AccessibilityNodeInfo field = findRemoteInputField();
+		if (field == null) {
 			return;
 		}
-		AccessibilityNodeInfo field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-		if (field != null && field.isEditable()) {
-			CharSequence current = field.getText();
-			String base = current == null ? "" : current.toString();
-			Bundle args = new Bundle();
-			args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, base + text);
-			field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+		try {
+			editRemoteInput(field, text, false);
+		} finally {
 			field.recycle();
 		}
-		root.recycle();
 	}
 
 	static void remoteKey(String key) {
-		LaunchService service = connected;
-		if (service == null) {
+		AccessibilityNodeInfo field = findRemoteInputField();
+		if (field == null) {
 			return;
 		}
-		AccessibilityNodeInfo root = service.getRootInActiveWindow();
-		if (root == null) {
-			return;
-		}
-		if ("backspace".equals(key)) {
-			AccessibilityNodeInfo field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-			if (field != null && field.isEditable()) {
-				CharSequence current = field.getText();
-				String base = current == null ? "" : current.toString();
-				if (!base.isEmpty()) {
-					Bundle args = new Bundle();
-					args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, base.substring(0, base.length() - 1));
-					field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+		try {
+			if ("backspace".equals(key)) {
+				editRemoteInput(field, "", true);
+			} else if ("enter".equals(key)) {
+				boolean handled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+					&& field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+				if (!handled && field.isMultiLine()) {
+					editRemoteInput(field, "\n", false);
 				}
-				field.recycle();
 			}
-		} else if ("enter".equals(key)) {
-			AccessibilityNodeInfo enter = findEnterKey(root);
-			if (enter != null) {
-				enter.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-				enter.recycle();
-			}
+		} finally {
+			field.recycle();
 		}
-		root.recycle();
 	}
 
-	private static AccessibilityNodeInfo findEnterKey(AccessibilityNodeInfo node) {
-		if (node == null) {
+	private static AccessibilityNodeInfo findRemoteInputField() {
+		LaunchService service = connected;
+		if (service == null || service.getSystemService(KeyguardManager.class).isKeyguardLocked()) {
 			return null;
 		}
-		if (node.isClickable()
-			&& (isEnterToken(lower(node.getText()).trim()) || isEnterToken(lower(node.getContentDescription()).trim()))) {
-			return node;
+		AccessibilityNodeInfo field = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+		if (field == null || (field.isEditable() && field.isEnabled() && !field.isPassword())) {
+			return field;
 		}
-		for (int index = 0; index < node.getChildCount(); index++) {
-			AccessibilityNodeInfo found = findEnterKey(node.getChild(index));
-			if (found != null) {
-				return found;
-			}
-		}
+		field.recycle();
 		return null;
+	}
+
+	private static void editRemoteInput(AccessibilityNodeInfo field, String replacement, boolean backspace) {
+		CharSequence current = field.getText();
+		String value = current == null || field.isShowingHintText() ? "" : current.toString();
+		int start = field.getTextSelectionStart();
+		int end = field.getTextSelectionEnd();
+		if (start < 0 || end < 0 || start > value.length() || end > value.length()) {
+			start = value.length();
+			end = start;
+		} else if (start > end) {
+			int previousStart = start;
+			start = end;
+			end = previousStart;
+		}
+		if (backspace && start == end) {
+			if (start == 0) {
+				return;
+			}
+			BreakIterator characters = BreakIterator.getCharacterInstance();
+			characters.setText(value);
+			start = characters.preceding(start);
+		}
+		String updated = value.substring(0, start) + replacement + value.substring(end);
+		Bundle text = new Bundle();
+		text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated);
+		if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
+			int cursor = start + replacement.length();
+			Bundle selection = new Bundle();
+			selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor);
+			selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor);
+			field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection);
+		}
 	}
 
 	static void remoteWake() {
