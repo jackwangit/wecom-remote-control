@@ -16,6 +16,8 @@ const connectBtn = document.getElementById('connect');
 const disconnectBtn = document.getElementById('disconnect');
 const usbBtn = document.getElementById('usb');
 const wakeBtn = document.getElementById('wake');
+const optionsToggle = document.getElementById('optionsToggle');
+const remoteOptions = document.getElementById('remoteOptions');
 const projectionDialog = document.getElementById('projectionDialog');
 const projectionStatus = document.getElementById('projectionStatus');
 const projectionConfirm = document.getElementById('projectionConfirm');
@@ -154,7 +156,7 @@ function configureDecoder(config) {
 	if (config.captureActive === false || !(config.width > 0 && config.height > 0)) {
 		closeDecoder();
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
-		setStatus('手机已连接，等待投屏授权。可点「USB 恢复投屏」');
+		setStatus('等待投屏授权。恢复入口在「连接与控制」');
 		return;
 	}
 	screenWidth = config.screenWidth || 1080;
@@ -499,6 +501,7 @@ wakeBtn.addEventListener('click', async () => {
 		return;
 	}
 	wakeBtn.disabled = true;
+	setStatus('正在唤醒手机…');
 	try {
 		await usbAction('USB_WAKE');
 		setStatus('已请求手机亮屏');
@@ -507,6 +510,12 @@ wakeBtn.addEventListener('click', async () => {
 	} finally {
 		wakeBtn.disabled = false;
 	}
+});
+optionsToggle.addEventListener('click', () => {
+	const expanded = remoteOptions.hidden;
+	remoteOptions.hidden = !expanded;
+	optionsToggle.setAttribute('aria-expanded', String(expanded));
+	if (!expanded && !keyboardPanel.hidden) keyboardButton.click();
 });
 document.getElementById('unlock').addEventListener('click', () => send({ type: 'unlock' }));
 usbBtn.addEventListener('click', connectUsb);
