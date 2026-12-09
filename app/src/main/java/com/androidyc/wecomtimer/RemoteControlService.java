@@ -298,7 +298,7 @@ public class RemoteControlService extends Service {
 
 	private void handleLanChannel(String channel, Socket socket, BufferedReader reader) throws Exception {
 		if ("control".equals(channel)) {
-			handleControlCommands(reader);
+			handleControlCommands(reader, socket.getOutputStream());
 			return;
 		}
 		serveVideo(socket);
@@ -413,7 +413,7 @@ public class RemoteControlService extends Service {
 
 	private void handleControl(Socket socket) {
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"))) {
-			handleControlCommands(reader);
+			handleControlCommands(reader, socket.getOutputStream());
 		} catch (Exception error) {
 			Log.w(TAG, "control client error", error);
 		} finally {
@@ -421,7 +421,7 @@ public class RemoteControlService extends Service {
 		}
 	}
 
-	private void handleControlCommands(BufferedReader reader) throws Exception {
+	private void handleControlCommands(BufferedReader reader, OutputStream replies) throws Exception {
 		String line;
 		while (running && (line = reader.readLine()) != null) {
 			JSONObject command = new JSONObject(line);
@@ -442,6 +442,20 @@ public class RemoteControlService extends Service {
 				LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
 			} else if ("wake".equals(type)) {
 				LaunchService.remoteWake();
+			} else if ("lock".equals(type)) {
+				String status;
+				if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+					status = "unsupported";
+				} else if (!LaunchService.available()) {
+					status = "accessibility";
+				} else {
+					status = LaunchService.remoteGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+						? "locked" : "failed";
+				}
+				JSONObject result = new JSONObject().put("type", "lock-result")
+					.put("request", command.optString("request")).put("status", status);
+				replies.write((result + "\n").getBytes(StandardCharsets.UTF_8));
+				replies.flush();
 			} else if ("unlock".equals(type)) {
 				LaunchService.remoteUnlock();
 			} else if ("wheel".equals(type)) {

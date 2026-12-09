@@ -14,7 +14,7 @@
 		#quickBar button:focus-visible, #lanControls button:focus-visible, #bar button:focus-visible { outline: 2px solid #8abafd; }
 		#quickBar #unlock { background: rgba(29, 95, 191, .83); font-weight: 600; }
 		#quickBar #unlock:hover { background: rgba(37, 114, 213, .98); }
-		#quickBar #unlock:disabled { background: rgba(58, 63, 71, .85); cursor: wait; }
+		#quickBar button:disabled { background: rgba(58, 63, 71, .85); cursor: wait; }
 		#remoteOptions, #virtualKeyboard { box-sizing: border-box; overflow-y: auto; background: var(--overlay); border: 1px solid var(--overlay-border); border-radius: 10px; backdrop-filter: blur(10px); }
 		#remoteOptions { width: min(400px, calc(100vw - 2 * var(--inset))); max-height: calc(100dvh - 112px); pointer-events: auto; }
 		#stage:not(.controls-connected) .fab { display: none; }
@@ -74,6 +74,7 @@
 <body>
 	<div id="floatingControls">
 		<header id="quickBar">
+			<button id="lock" type="button">锁屏</button>
 			<button id="unlock" type="button">解锁</button>
 			<button id="kbd" type="button" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
 			<button id="optionsToggle" type="button" aria-expanded="false" aria-controls="remoteOptions">连接与控制</button>

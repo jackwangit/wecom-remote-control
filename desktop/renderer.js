@@ -1,5 +1,6 @@
 const net = require('net');
 const { randomBytes } = require('node:crypto');
+const { createInterface } = require('node:readline');
 const { clipboard } = require('electron');
 const { discoverPhones, pairChannel } = require('./lan');
 const { adb, usbAction, requestProjection } = require('./usb');
@@ -15,6 +16,7 @@ const discoveryStatus = document.getElementById('discoveryStatus');
 const connectBtn = document.getElementById('connect');
 const disconnectBtn = document.getElementById('disconnect');
 const usbBtn = document.getElementById('usb');
+const lockBtn = document.getElementById('lock');
 const unlockBtn = document.getElementById('unlock');
 const optionsToggle = document.getElementById('optionsToggle');
 const remoteOptions = document.getElementById('remoteOptions');
@@ -217,6 +219,7 @@ let reconnectTimer = null;
 let pairingAttempt = null;
 let usbAttempt = null;
 let projectionRequest = null;
+let cancelLockRequest = null;
 
 function closeDecoder() {
 	if (decoder) {
@@ -226,6 +229,7 @@ function closeDecoder() {
 }
 
 function cleanupSockets() {
+	cancelLockRequest?.();
 	if (videoSocket) { videoSocket.removeAllListeners(); videoSocket.destroy(); videoSocket = null; }
 	if (controlSocket) { controlSocket.removeAllListeners(); controlSocket.destroy(); controlSocket = null; }
 	closeDecoder();
@@ -505,7 +509,46 @@ function showRemoteOptions(expanded) {
 }
 
 optionsToggle.addEventListener('click', () => showRemoteOptions(remoteOptions.hidden));
+lockBtn.addEventListener('click', () => {
+	if (!controlReady()) {
+		setStatus('请连接手机后再锁屏');
+		return;
+	}
+	const request = randomBytes(8).toString('hex');
+	const socket = controlSocket;
+	const replies = createInterface({ input: socket, crlfDelay: Infinity });
+	const timeout = setTimeout(() => finish('手机未确认锁屏，请检查手机端版本和连接'), 3000);
+	function finish(message) {
+		if (cancelLockRequest !== finish) return;
+		cancelLockRequest = null;
+		clearTimeout(timeout);
+		replies.close();
+		socket.resume();
+		lockBtn.disabled = false;
+		if (message) setStatus(message);
+	}
+	cancelLockRequest = finish;
+	lockBtn.disabled = true;
+	const onConnectionLost = () => finish('连接已断开，未收到锁屏确认');
+	replies.once('error', onConnectionLost);
+	replies.once('close', onConnectionLost);
+	replies.on('line', line => {
+		let reply;
+		try { reply = JSON.parse(line); } catch { return; }
+		if (reply?.type !== 'lock-result' || reply.request !== request) return;
+		const messages = {
+			locked: '手机已锁屏',
+			unsupported: '锁屏功能需要 Android 9 或更新版本',
+			accessibility: '请启用手机端的「企业微信定时器」无障碍服务',
+			failed: '手机未能锁屏，请检查系统设置'
+		};
+		finish(Object.hasOwn(messages, reply.status) ? messages[reply.status] : '手机未确认锁屏');
+	});
+	setStatus('正在锁屏…');
+	send({ type: 'lock', request });
+});
 unlockBtn.addEventListener('click', async () => {
+	cancelLockRequest?.();
 	if (send({ type: 'unlock' })) {
 		setStatus('已请求解锁手机');
 		return;
