@@ -3,6 +3,7 @@ package com.androidyc.wecomtimer;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
@@ -36,6 +37,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -54,14 +56,13 @@ public class RemoteControlService extends Service {
 	private VirtualDisplay virtualDisplay;
 	private Surface inputSurface;
 	private volatile boolean running;
-	private volatile byte[] sps;
-	private volatile byte[] pps;
+	private volatile byte[] videoConfig;
 	private int videoWidth;
 	private int videoHeight;
 	private int screenWidth;
 	private int screenHeight;
 
-	private final List<Socket> videoClients = new CopyOnWriteArrayList<>();
+	private final List<VideoClient> videoClients = new CopyOnWriteArrayList<>();
 	private final List<ServerSocket> usbServers = new ArrayList<>();
 	private Thread encoderThread;
 	private WifiManager.WifiLock wifiLock;
@@ -75,6 +76,7 @@ public class RemoteControlService extends Service {
 	@Override
 	public void onCreate() {
 		super.onCreate();
+		videoConfig = buildVideoConfig(false, null, null);
 		pairing = new LanPairingSettings(this);
 		pairing.preferences().registerOnSharedPreferenceChangeListener(pairingChanged);
 	}
@@ -86,7 +88,7 @@ public class RemoteControlService extends Service {
 			stopSelf();
 			return START_NOT_STICKY;
 		}
-		startForegroundNotification();
+		startForeground(NOTIFY_ID, projectionNotification(virtualDisplay != null));
 		acquireLocks();
 		running = true;
 		try {
@@ -100,26 +102,31 @@ public class RemoteControlService extends Service {
 			try {
 				startCapture(resultCode, data);
 				refreshLanServer();
+				getSystemService(NotificationManager.class).notify(NOTIFY_ID, projectionNotification(true));
 			} catch (Exception error) {
-				Log.e(TAG, "startCapture failed (control still active)", error);
+				Log.e(TAG, "startCapture failed", error);
+				stopSelf();
+				return START_NOT_STICKY;
 			}
 		}
 		return START_STICKY;
 	}
 
-	private void startForegroundNotification() {
+	private Notification projectionNotification(boolean capturing) {
 		NotificationManager manager = getSystemService(NotificationManager.class);
 		if (Build.VERSION.SDK_INT >= 26) {
 			NotificationChannel channel = new NotificationChannel(CHANNEL, "远程投屏", NotificationManager.IMPORTANCE_LOW);
 			manager.createNotificationChannel(channel);
 		}
-		Notification notification = new Notification.Builder(this, CHANNEL)
-			.setContentTitle("远程投屏运行中")
-			.setContentText("可通过 USB 或局域网配对连接")
+		PendingIntent openApp = PendingIntent.getActivity(this, 0,
+			new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
+		return new Notification.Builder(this, CHANNEL)
+			.setContentTitle(capturing ? "远程投屏运行中" : "远程投屏等待授权")
+			.setContentText(capturing ? "可通过 USB 或局域网配对连接" : "打开 App，点击远程投屏并确认授权")
+			.setContentIntent(openApp)
 			.setSmallIcon(R.drawable.ic_timer)
 			.setOngoing(true)
 			.build();
-		startForeground(NOTIFY_ID, notification);
 	}
 
 	private void acquireLocks() {
@@ -184,7 +191,7 @@ public class RemoteControlService extends Service {
 			videoWidth, videoHeight, dpi, 0,
 			inputSurface, null, null);
 
-		running = true;
+		videoConfig = buildVideoConfig(true, null, null);
 		encoderThread = new Thread(this::drainEncoder, "rc-encoder");
 		encoderThread.start();
 		Log.i(TAG, "capture started " + videoWidth + "x" + videoHeight + " screen=" + screenWidth + "x" + screenHeight);
@@ -201,8 +208,7 @@ public class RemoteControlService extends Service {
 			}
 			if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
 				MediaFormat format = encoder.getOutputFormat();
-				sps = toBytes(format.getByteBuffer("csd-0"));
-				pps = toBytes(format.getByteBuffer("csd-1"));
+				videoConfig = buildVideoConfig(true, toBytes(format.getByteBuffer("csd-0")), toBytes(format.getByteBuffer("csd-1")));
 				continue;
 			}
 			if (index < 0) {
@@ -283,13 +289,7 @@ public class RemoteControlService extends Service {
 			handleControlCommands(reader);
 			return;
 		}
-		sendConfig(socket);
-		videoClients.add(socket);
-		try {
-			reader.read();
-		} finally {
-			videoClients.remove(socket);
-		}
+		serveVideo(socket);
 	}
 
 	private void acceptVideo(ServerSocket videoServer) {
@@ -298,9 +298,7 @@ public class RemoteControlService extends Service {
 				Socket socket = videoServer.accept();
 				socket.setTcpNoDelay(true);
 				socket.setKeepAlive(true);
-				sendConfig(socket);
-				videoClients.add(socket);
-				Log.i(TAG, "video client connected");
+				new Thread(() -> serveVideo(socket), "rc-video-client").start();
 			} catch (Exception error) {
 				if (running) {
 					Log.w(TAG, "video accept error", error);
@@ -310,32 +308,67 @@ public class RemoteControlService extends Service {
 		}
 	}
 
-	private void sendConfig(Socket socket) {
+	private void serveVideo(Socket socket) {
+		VideoClient client = new VideoClient(socket);
+		try (socket) {
+			client.sendConfig(videoConfig);
+			videoClients.add(client);
+			if (!running) return;
+			Log.i(TAG, "video client connected");
+			socket.getInputStream().read();
+		} catch (Exception error) {
+			if (running) Log.d(TAG, "video client disconnected: " + error.getMessage());
+		} finally {
+			videoClients.remove(client);
+		}
+	}
+
+	private byte[] buildVideoConfig(boolean active, byte[] sps, byte[] pps) {
 		try {
 			JSONObject config = new JSONObject();
 			config.put("type", "config");
+			config.put("captureActive", active);
 			config.put("width", videoWidth);
 			config.put("height", videoHeight);
 			config.put("screenWidth", screenWidth);
 			config.put("screenHeight", screenHeight);
 			config.put("sps", Base64.encodeToString(sps == null ? new byte[0] : sps, Base64.NO_WRAP));
 			config.put("pps", Base64.encodeToString(pps == null ? new byte[0] : pps, Base64.NO_WRAP));
-			writeMessage(socket.getOutputStream(), (byte) 0, config.toString().getBytes("UTF-8"));
+			return config.toString().getBytes(StandardCharsets.UTF_8);
 		} catch (Exception error) {
-			Log.w(TAG, "sendConfig error", error);
+			throw new IllegalStateException("Unable to encode video configuration", error);
 		}
 	}
 
 	private void broadcastVideo(byte[] frame) {
-		for (Socket socket : videoClients) {
+		byte[] configuration = videoConfig;
+		for (VideoClient client : videoClients) {
 			try {
-				synchronized (socket) {
-					writeMessage(socket.getOutputStream(), (byte) 1, frame);
-				}
+				client.sendFrame(configuration, frame);
 			} catch (Exception error) {
-				videoClients.remove(socket);
-				closeQuietly(socket);
+				videoClients.remove(client);
+				closeQuietly(client.socket);
 			}
+		}
+	}
+
+	private static final class VideoClient {
+		private final Socket socket;
+		private byte[] lastConfig;
+
+		VideoClient(Socket socket) {
+			this.socket = socket;
+		}
+
+		synchronized void sendConfig(byte[] config) throws Exception {
+			if (lastConfig == config) return;
+			writeMessage(socket.getOutputStream(), (byte) 0, config);
+			lastConfig = config;
+		}
+
+		synchronized void sendFrame(byte[] config, byte[] frame) throws Exception {
+			sendConfig(config);
+			writeMessage(socket.getOutputStream(), (byte) 1, frame);
 		}
 	}
 
@@ -428,8 +461,8 @@ public class RemoteControlService extends Service {
 		if (cpuLock != null && cpuLock.isHeld()) {
 			cpuLock.release();
 		}
-		for (Socket socket : videoClients) {
-			closeQuietly(socket);
+		for (VideoClient client : videoClients) {
+			closeQuietly(client.socket);
 		}
 		videoClients.clear();
 		for (ServerSocket server : usbServers) closeServer(server);

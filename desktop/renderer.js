@@ -131,7 +131,7 @@ function isKeyFrame(frame) {
 
 function initDecoder(sps, pps) {
 	const codec = 'avc1.' + hex(sps[1]) + hex(sps[2]) + hex(sps[3]);
-	if (decoder) { try { decoder.close(); } catch (e) {} }
+	closeDecoder();
 	gotKey = false;
 	decoder = new VideoDecoder({
 		output: frame => {
@@ -145,15 +145,25 @@ function initDecoder(sps, pps) {
 }
 
 function configureDecoder(config) {
+	if (config.captureActive === false || !(config.width > 0 && config.height > 0)) {
+		closeDecoder();
+		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		setStatus('手机已连接。请在手机端开启「远程投屏」并确认授权');
+		return;
+	}
 	screenWidth = config.screenWidth || 1080;
 	screenHeight = config.screenHeight || 2400;
 	if (canvas.width !== config.width) canvas.width = config.width;
 	if (canvas.height !== config.height) canvas.height = config.height;
-	if (config.sps && config.sps.length > 0) {
+	if (config.sps && config.pps) {
 		const sps = stripStartCode(Uint8Array.from(atob(config.sps), c => c.charCodeAt(0)));
 		const pps = stripStartCode(Uint8Array.from(atob(config.pps), c => c.charCodeAt(0)));
-		if (sps.length > 3) initDecoder(sps, pps);
+		if (sps.length > 3) {
+			initDecoder(sps, pps);
+			return;
+		}
 	}
+	setStatus('手机已授权，等待画面');
 }
 
 function extractParams(frame) {
@@ -198,10 +208,17 @@ let usbConnection = false;
 let reconnectTimer = null;
 let pairingAttempt = null;
 
+function closeDecoder() {
+	if (decoder) {
+		if (decoder.state !== 'closed') decoder.close();
+		decoder = null;
+	}
+}
+
 function cleanupSockets() {
 	if (videoSocket) { videoSocket.removeAllListeners(); videoSocket.destroy(); videoSocket = null; }
 	if (controlSocket) { controlSocket.removeAllListeners(); controlSocket.destroy(); controlSocket = null; }
-	if (decoder) { try { decoder.close(); } catch (e) {} decoder = null; }
+	closeDecoder();
 }
 
 function scheduleReconnect() {
