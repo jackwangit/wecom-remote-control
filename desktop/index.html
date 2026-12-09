@@ -4,44 +4,43 @@
 	<meta charset="utf-8" />
 	<title>WeCom 远程投屏</title>
 	<style>
-		:root { color-scheme: dark; }
-		body { margin: 0; background: #14161a; color: #e6e6e6; font-family: "Segoe UI", sans-serif; display: flex; flex-direction: column; height: 100vh; }
-		#quickBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px; background: #1f2329; }
-		#quickBar button { min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px; font: inherit; font-size: 13px; cursor: pointer; }
-		#wake { background: #1d5fbf; color: #fff; font-weight: 600; }
-		#wake:hover { background: #2572d5; }
-		#wake:disabled { background: #3a3f47; cursor: wait; }
-		#unlock, #kbd { background: #303641; color: #f1f3f6; }
-		#unlock:hover, #kbd:hover, #kbd[aria-expanded="true"] { background: #404957; }
-		#optionsToggle { margin-inline-start: auto; background: transparent; color: #cbd2dc; }
-		#optionsToggle:hover, #optionsToggle[aria-expanded="true"] { background: #303641; }
-		#remoteOptions { flex: 0 0 auto; }
-		#remoteOptions[hidden] ~ #stage:not(.controls-connected) .fab { display: none; }
-		#bar { display: flex; gap: 8px; align-items: center; padding: 8px; background: #1f2329; flex-wrap: wrap; }
-		#lanControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0; background: #1f2329; }
-		#lanControls input, #devices { box-sizing: border-box; min-height: 32px; background: #14161a; color: #e6e6e6; border: 1px solid #3a3f47; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; }
+		:root { color-scheme: dark; --inset: 12px; --button: rgba(23, 30, 41, .72); --button-hover: rgba(42, 54, 70, .9); --overlay: rgba(25, 32, 43, .83); --overlay-border: rgba(223, 233, 245, .24); }
+		body { margin: 0; overflow: hidden; background: #14161a; color: #f1f3f6; font-family: "Segoe UI", sans-serif; }
+		#floatingControls { position: fixed; z-index: 30; top: var(--inset); right: var(--inset); max-width: calc(100% - 2 * var(--inset)); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+		#quickBar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+		#quickBar button, #lanControls button, #bar button { min-height: 36px; padding: 0 10px; border: 1px solid var(--overlay-border); border-radius: 8px; background: var(--button); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+		#quickBar button { pointer-events: auto; backdrop-filter: blur(6px); }
+		#quickBar button:hover, #quickBar button[aria-expanded="true"], #lanControls button:hover, #bar button:hover { background: var(--button-hover); }
+		#quickBar button:focus-visible, #lanControls button:focus-visible, #bar button:focus-visible { outline: 2px solid #8abafd; }
+		#quickBar #unlock { background: rgba(29, 95, 191, .83); font-weight: 600; }
+		#quickBar #unlock:hover { background: rgba(37, 114, 213, .98); }
+		#quickBar #unlock:disabled { background: rgba(58, 63, 71, .85); cursor: wait; }
+		#remoteOptions, #virtualKeyboard { box-sizing: border-box; overflow-y: auto; background: var(--overlay); border: 1px solid var(--overlay-border); border-radius: 10px; backdrop-filter: blur(10px); }
+		#remoteOptions { width: min(400px, calc(100vw - 2 * var(--inset))); max-height: calc(100dvh - 112px); pointer-events: auto; }
+		#stage:not(.controls-connected) .fab { display: none; }
+		#bar { display: flex; gap: 8px; align-items: center; padding: 8px; flex-wrap: wrap; }
+		#lanControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0; }
+		#lanControls input, #devices { box-sizing: border-box; min-height: 36px; background: rgba(10, 14, 20, .7); color: #e6e6e6; border: 1px solid var(--overlay-border); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; }
 		#devices { flex: 1 1 150px; min-width: 0; }
 		#ip { width: 112px; }
 		#lanPin { width: 88px; }
-		#lanControls button, #bar button { background: #303641; color: #f1f3f6; border: 0; border-radius: 6px; padding: 6px 12px; min-height: 32px; cursor: pointer; }
 		#lanControls button:disabled, #bar button:disabled { opacity: .5; cursor: default; }
 		#discoveryStatus { flex-basis: 100%; color: #c1c8d2; font-size: 12px; }
-		#status { flex-basis: 100%; font-size: 12px; color: #c1c8d2; overflow-wrap: anywhere; }
-		#hint { padding: 4px 8px; font-size: 11px; color: #9aa0a6; background: #1f2329; }
-		#stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
-		#screen { background: #000; max-width: 100%; max-height: 100%; touch-action: none; }
+		#status { position: fixed; z-index: 5; bottom: var(--inset); left: 50%; transform: translateX(-50%); box-sizing: border-box; max-width: calc(100% - 142px); padding: 6px 8px; border-radius: 6px; background: rgba(16, 21, 29, .72); color: #edf2f8; text-align: center; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; pointer-events: none; }
+		#hint { padding: 4px 8px 8px; font-size: 11px; color: #c1c8d2; }
+		#stage { position: fixed; z-index: 0; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; }
+		#screen { display: block; background: #000; max-width: 100%; max-height: 100%; touch-action: none; }
 		#keyboardInput { position: absolute; left: 16px; bottom: 64px; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
-		#virtualKeyboard { flex: 0 1 auto; overflow-y: auto; padding: 10px; background: #1f2329; border-top: 1px solid #3a3f47; }
+		#virtualKeyboard { position: fixed; z-index: 10; bottom: var(--inset); left: 50%; transform: translateX(-50%); width: min(490px, calc(100vw - 2 * var(--inset))); max-height: min(380px, calc(100dvh - 74px)); padding: 10px; }
 		.keyboard-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 		#keyboardHelp { margin: 0; color: #c1c8d2; font-size: 12px; }
 		.keyboard-row, .keyboard-composer { display: flex; gap: 4px; }
 		.keyboard-row + .keyboard-row { margin-top: 4px; }
 		#virtualKeys + .keyboard-row { margin-top: 4px; }
-		#virtualKeyboard button { min-height: 32px; border: 1px solid #424a56; border-radius: 5px; padding: 0 6px; background: #303641; color: #f1f3f6; font: inherit; font-size: 13px; cursor: pointer; }
-		#virtualKeyboard button:hover { background: #414b5a; }
-		#virtualKeyboard button:active { background: #536174; }
+		#virtualKeyboard button { min-height: 32px; border: 1px solid var(--overlay-border); border-radius: 5px; padding: 0 6px; background: var(--button); color: #f1f3f6; font: inherit; font-size: 13px; cursor: pointer; }
+		#virtualKeyboard button:hover, #virtualKeyboard button:active { background: var(--button-hover); }
 		#virtualKeyboard button:focus-visible, #keyboardDraft:focus-visible { outline: 2px solid #8abafd; outline-offset: -2px; }
-		#virtualKeyboard button[aria-pressed="true"], #virtualKeyboard #keyboardSend { background: #1d5fbf; border-color: #1d5fbf; }
+		#virtualKeyboard button[aria-pressed="true"], #virtualKeyboard #keyboardSend { background: rgba(29, 95, 191, .83); }
 		#virtualKeyboard button:disabled { opacity: .45; cursor: default; }
 		.keyboard-row button { flex: 1 1 0; min-width: 0; }
 		.keyboard-row button[data-direct="space"] { flex-grow: 3; }
@@ -64,7 +63,7 @@
 		}
 		.fab {
 			position: absolute; z-index: 10; padding: 10px 16px; border-radius: 20px;
-			background: rgba(20, 22, 26, 0.45); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+			background: var(--button); color: #fff; border: 1px solid var(--overlay-border);
 			font-size: 14px; cursor: move; user-select: none; backdrop-filter: blur(2px);
 			transition: background 0.15s;
 		}
@@ -73,30 +72,31 @@
 	</style>
 </head>
 <body>
-	<header id="quickBar">
-		<button id="wake" type="button">唤醒手机</button>
-		<button id="unlock" type="button">解锁</button>
-		<button id="kbd" type="button" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
-		<button id="optionsToggle" type="button" aria-expanded="false" aria-controls="remoteOptions">连接与控制</button>
-		<span id="status" role="status">未投屏</span>
-	</header>
-	<section id="remoteOptions" aria-label="连接与控制" hidden>
-		<div id="lanControls" aria-label="局域网连接">
-			<select id="devices" aria-label="局域网手机"><option value="">选择局域网手机</option></select>
-			<button id="discover" type="button">找手机</button>
-			<input id="ip" aria-label="手机 IP 地址" placeholder="手动填写 IP" autocomplete="off" />
-			<input id="lanPin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="四位配对码" placeholder="四位配对码" />
-			<span id="discoveryStatus" role="status"></span>
-		</div>
-		<div id="bar">
-			<button id="connect">局域网连接</button>
-			<button id="disconnect" disabled>断开</button>
-			<button id="usb">USB</button>
-			<button id="recents">最近</button>
-			<button id="restoreProjection">USB 恢复投屏</button>
-		</div>
-		<div id="hint">点击手机输入框后可用实体键盘，或打开「虚拟键盘」。右键返回，滚轮翻页。</div>
-	</section>
+	<div id="floatingControls">
+		<header id="quickBar">
+			<button id="unlock" type="button">解锁</button>
+			<button id="kbd" type="button" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
+			<button id="optionsToggle" type="button" aria-expanded="false" aria-controls="remoteOptions">连接与控制</button>
+		</header>
+		<section id="remoteOptions" aria-label="连接与控制" hidden>
+			<div id="lanControls" aria-label="局域网连接">
+				<select id="devices" aria-label="局域网手机"><option value="">选择局域网手机</option></select>
+				<button id="discover" type="button">找手机</button>
+				<input id="ip" aria-label="手机 IP 地址" placeholder="手动填写 IP" autocomplete="off" />
+				<input id="lanPin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="四位配对码" placeholder="四位配对码" />
+				<span id="discoveryStatus" role="status"></span>
+			</div>
+			<div id="bar">
+				<button id="connect">局域网连接</button>
+				<button id="disconnect" disabled>断开</button>
+				<button id="usb">USB</button>
+				<button id="recents">最近</button>
+				<button id="restoreProjection">USB 恢复投屏</button>
+			</div>
+			<div id="hint">点击手机输入框后可用实体键盘，或打开「虚拟键盘」。右键返回，滚轮翻页。</div>
+		</section>
+	</div>
+	<span id="status" role="status">未投屏</span>
 	<div id="stage">
 		<canvas id="screen" width="720" height="1600"></canvas>
 		<textarea id="keyboardInput" aria-label="手机键盘输入" tabindex="-1" autocomplete="off" spellcheck="false"></textarea>

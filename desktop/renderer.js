@@ -15,7 +15,7 @@ const discoveryStatus = document.getElementById('discoveryStatus');
 const connectBtn = document.getElementById('connect');
 const disconnectBtn = document.getElementById('disconnect');
 const usbBtn = document.getElementById('usb');
-const wakeBtn = document.getElementById('wake');
+const unlockBtn = document.getElementById('unlock');
 const optionsToggle = document.getElementById('optionsToggle');
 const remoteOptions = document.getElementById('remoteOptions');
 const projectionDialog = document.getElementById('projectionDialog');
@@ -300,7 +300,8 @@ function openUsbSockets() {
 }
 
 async function connectUsb() {
-	if (usbAttempt || (usbConnection && controlReady() && videoSocket && !videoSocket.destroyed)) return;
+	if (usbConnection && controlReady() && videoSocket && !videoSocket.destroyed) return true;
+	if (usbAttempt) return false;
 	const attempt = {};
 	usbAttempt = attempt;
 	setConnectedControls(true);
@@ -308,12 +309,14 @@ async function connectUsb() {
 	try {
 		await adb('forward', 'tcp:28765', 'tcp:8765');
 		await adb('forward', 'tcp:28766', 'tcp:8766');
-		if (usbAttempt !== attempt) return;
+		if (usbAttempt !== attempt) return false;
 		clearTimeout(reconnectTimer);
 		usbConnection = true;
 		openUsbSockets();
+		return true;
 	} catch (error) {
 		if (usbAttempt === attempt) disconnect(error.message);
+		return false;
 	} finally {
 		if (usbAttempt === attempt) usbAttempt = null;
 	}
@@ -496,34 +499,40 @@ function makeDraggable(el, onClick) {
 makeDraggable(document.getElementById('fabBack'), () => send({ type: 'back' }));
 makeDraggable(document.getElementById('fabHome'), () => send({ type: 'home' }));
 document.getElementById('recents').addEventListener('click', () => send({ type: 'recents' }));
-wakeBtn.addEventListener('click', async () => {
-	if (!usbConnection && controlReady() && send({ type: 'wake' })) {
-		setStatus('已请求唤醒手机');
-		return;
-	}
-	wakeBtn.disabled = true;
-	setStatus('正在唤醒手机…');
-	try {
-		await usbAction('USB_WAKE');
-		setStatus('已请求手机亮屏');
-	} catch (error) {
-		setStatus(send({ type: 'wake' }) ? '已请求唤醒手机' : error.message);
-	} finally {
-		wakeBtn.disabled = false;
-	}
-});
 function showRemoteOptions(expanded) {
 	remoteOptions.hidden = !expanded;
 	optionsToggle.setAttribute('aria-expanded', String(expanded));
 }
 
 optionsToggle.addEventListener('click', () => showRemoteOptions(remoteOptions.hidden));
-document.getElementById('unlock').addEventListener('click', () => {
+unlockBtn.addEventListener('click', async () => {
 	if (send({ type: 'unlock' })) {
 		setStatus('已请求解锁手机');
-	} else {
-		showRemoteOptions(true);
-		setStatus('请先通过 USB 或局域网连接手机，再解锁');
+		return;
+	}
+	if (pairingAttempt || usbAttempt) {
+		setStatus('正在连接手机，请稍候');
+		return;
+	}
+	unlockBtn.disabled = true;
+	setStatus('正在唤醒并连接手机…');
+	try {
+		const wakeRequested = await usbAction('USB_WAKE').then(() => true, () => false);
+		if (!await connectUsb()) {
+			showRemoteOptions(true);
+			return;
+		}
+		const socket = controlSocket;
+		for (let attempt = 0; attempt < 12 && socket && socket === controlSocket && !socket.destroyed; attempt++) {
+			if (send({ type: 'unlock' })) {
+				setStatus('已请求解锁手机');
+				return;
+			}
+			await new Promise(resolve => setTimeout(resolve, 120));
+		}
+		setStatus(wakeRequested ? '已请求亮屏，未接通解锁通道' : '未接通手机的解锁通道');
+	} finally {
+		unlockBtn.disabled = false;
 	}
 });
 usbBtn.addEventListener('click', connectUsb);
