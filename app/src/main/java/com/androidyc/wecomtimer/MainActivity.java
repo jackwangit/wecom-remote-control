@@ -271,11 +271,7 @@ public class MainActivity extends Activity {
 			return;
 		}
 		if (resultCode == RESULT_OK && data != null) {
-			Intent service = new Intent(this, RemoteControlService.class)
-				.setAction(RemoteControlService.ACTION_START)
-				.putExtra("resultCode", resultCode)
-				.putExtra("data", data);
-			startForegroundService(service);
+			RemoteControlService.startProjection(this, resultCode, data);
 			Toast.makeText(this, "投屏已启动，可从电脑连接", Toast.LENGTH_LONG).show();
 		} else {
 			Toast.makeText(this, "未授权屏幕采集", Toast.LENGTH_SHORT).show();

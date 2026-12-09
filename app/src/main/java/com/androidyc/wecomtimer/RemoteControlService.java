@@ -50,6 +50,7 @@ public class RemoteControlService extends Service {
 	private static final String CHANNEL = "remote_control";
 	private static final int NOTIFY_ID = 2;
 	private static final String TAG = TaskScheduler.LOG_TAG;
+	private static volatile boolean projecting;
 
 	private MediaProjection projection;
 	private MediaCodec encoder;
@@ -72,6 +73,15 @@ public class RemoteControlService extends Service {
 	private final SharedPreferences.OnSharedPreferenceChangeListener pairingChanged = (preferences, key) -> {
 		if (LanPairingSettings.CREDENTIALS.equals(key)) refreshLanServer();
 	};
+
+	static boolean isProjecting() {
+		return projecting;
+	}
+
+	static void startProjection(Context context, int resultCode, Intent data) {
+		context.startForegroundService(new Intent(context, RemoteControlService.class)
+			.setAction(ACTION_START).putExtra("resultCode", resultCode).putExtra("data", data));
+	}
 
 	@Override
 	public void onCreate() {
@@ -154,6 +164,7 @@ public class RemoteControlService extends Service {
 		projection.registerCallback(new MediaProjection.Callback() {
 			@Override
 			public void onStop() {
+				projecting = false;
 				stopSelf();
 			}
 		}, new Handler(Looper.getMainLooper()));
@@ -190,6 +201,7 @@ public class RemoteControlService extends Service {
 		virtualDisplay = projection.createVirtualDisplay("remote-control",
 			videoWidth, videoHeight, dpi, 0,
 			inputSurface, null, null);
+		projecting = true;
 
 		videoConfig = buildVideoConfig(true, null, null);
 		encoderThread = new Thread(this::drainEncoder, "rc-encoder");
@@ -453,6 +465,7 @@ public class RemoteControlService extends Service {
 	@Override
 	public void onDestroy() {
 		running = false;
+		projecting = false;
 		pairing.preferences().unregisterOnSharedPreferenceChangeListener(pairingChanged);
 		if (lanServer != null) lanServer.close();
 		if (wifiLock != null && wifiLock.isHeld()) {

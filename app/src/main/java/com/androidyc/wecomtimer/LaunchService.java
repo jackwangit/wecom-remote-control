@@ -3,6 +3,7 @@ package com.androidyc.wecomtimer;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -243,6 +244,36 @@ public class LaunchService extends AccessibilityService {
 		}, "rc-wake").start();
 	}
 
+	static boolean projectionPrompt(String packageName, String appLabel, boolean confirm) {
+		LaunchService service = connected;
+		if (service == null) return false;
+		AccessibilityNodeInfo root = service.getRootInActiveWindow();
+		if (root == null) return false;
+		try {
+			if (!packageName.equals(String.valueOf(root.getPackageName()))) return false;
+			var labels = root.findAccessibilityNodeInfosByText(appLabel);
+			for (AccessibilityNodeInfo label : labels) label.recycle();
+			if (labels.isEmpty()) return false;
+			var buttons = root.findAccessibilityNodeInfosByViewId("android:id/button1");
+			try {
+				for (AccessibilityNodeInfo button : buttons) {
+					boolean positive = switch (String.valueOf(button.getText())) {
+						case "立即开始", "开始录制", "开始投屏", "共享屏幕", "共享", "Start now", "Start recording", "Share screen", "Share" -> true;
+						default -> false;
+					};
+					if (positive && button.isEnabled() && button.isClickable() && button.isVisibleToUser()) {
+						return !confirm || button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+					}
+				}
+				return false;
+			} finally {
+				for (AccessibilityNodeInfo button : buttons) button.recycle();
+			}
+		} finally {
+			root.recycle();
+		}
+	}
+
 	static void remoteUnlock() {
 		LaunchService service = connected;
 		if (service == null) {
@@ -391,12 +422,17 @@ public class LaunchService extends AccessibilityService {
 	// ---------- 唤醒与解锁 ----------
 
 	@SuppressWarnings("deprecation")
-	private void wakeScreen() throws InterruptedException {
-		PowerManager power = getSystemService(PowerManager.class);
-		Log.i(TaskScheduler.LOG_TAG, "wakeScreen before interactive=" + power.isInteractive());
+	static void wakeDisplay(Context context) {
+		PowerManager power = context.getSystemService(PowerManager.class);
 		PowerManager.WakeLock lock = power.newWakeLock(
 			PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP, "WeComTimer:wake");
 		lock.acquire(12000);
+	}
+
+	private void wakeScreen() throws InterruptedException {
+		PowerManager power = getSystemService(PowerManager.class);
+		Log.i(TaskScheduler.LOG_TAG, "wakeScreen before interactive=" + power.isInteractive());
+		wakeDisplay(this);
 		TimeUnit.MILLISECONDS.sleep(700);
 		Log.i(TaskScheduler.LOG_TAG, "wakeScreen after interactive=" + power.isInteractive());
 	}

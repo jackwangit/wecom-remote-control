@@ -1,7 +1,8 @@
 const net = require('net');
-const { execSync } = require('child_process');
+const { randomBytes } = require('node:crypto');
 const { clipboard } = require('electron');
 const { discoverPhones, pairChannel } = require('./lan');
+const { adb, usbAction, requestProjection } = require('./usb');
 
 const USB_VIDEO_PORT = 28765;
 const USB_CONTROL_PORT = 28766;
@@ -14,6 +15,11 @@ const discoveryStatus = document.getElementById('discoveryStatus');
 const connectBtn = document.getElementById('connect');
 const disconnectBtn = document.getElementById('disconnect');
 const usbBtn = document.getElementById('usb');
+const wakeBtn = document.getElementById('wake');
+const projectionDialog = document.getElementById('projectionDialog');
+const projectionStatus = document.getElementById('projectionStatus');
+const projectionConfirm = document.getElementById('projectionConfirm');
+const projectionCancel = document.getElementById('projectionCancel');
 const statusEl = document.getElementById('status');
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
@@ -148,7 +154,7 @@ function configureDecoder(config) {
 	if (config.captureActive === false || !(config.width > 0 && config.height > 0)) {
 		closeDecoder();
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
-		setStatus('手机已连接。请在手机端开启「远程投屏」并确认授权');
+		setStatus('手机已连接，等待投屏授权。可点「USB 恢复投屏」');
 		return;
 	}
 	screenWidth = config.screenWidth || 1080;
@@ -207,6 +213,8 @@ function handleFrame(payload) {
 let usbConnection = false;
 let reconnectTimer = null;
 let pairingAttempt = null;
+let usbAttempt = null;
+let projectionRequest = null;
 
 function closeDecoder() {
 	if (decoder) {
@@ -271,6 +279,7 @@ function setConnectedControls(active) {
 
 function disconnect(message = '未连接') {
 	usbConnection = false;
+	usbAttempt = null;
 	pairingAttempt?.abort();
 	pairingAttempt = null;
 	clearTimeout(reconnectTimer);
@@ -285,6 +294,26 @@ function openUsbSockets() {
 	const video = net.connect(USB_VIDEO_PORT, '127.0.0.1', () => setStatus('USB 已连接，等待画面'));
 	const control = net.connect(USB_CONTROL_PORT, '127.0.0.1', () => { keyboardMessage.textContent = ''; });
 	attachSockets(video, control);
+}
+
+async function connectUsb() {
+	if (usbAttempt || (usbConnection && controlReady() && videoSocket && !videoSocket.destroyed)) return;
+	const attempt = {};
+	usbAttempt = attempt;
+	setConnectedControls(true);
+	setStatus('正在连接 USB');
+	try {
+		await adb('forward', 'tcp:28765', 'tcp:8765');
+		await adb('forward', 'tcp:28766', 'tcp:8766');
+		if (usbAttempt !== attempt) return;
+		clearTimeout(reconnectTimer);
+		usbConnection = true;
+		openUsbSockets();
+	} catch (error) {
+		if (usbAttempt === attempt) disconnect(error.message);
+	} finally {
+		if (usbAttempt === attempt) usbAttempt = null;
+	}
 }
 
 async function connectLan() {
@@ -464,20 +493,119 @@ function makeDraggable(el, onClick) {
 makeDraggable(document.getElementById('fabBack'), () => send({ type: 'back' }));
 makeDraggable(document.getElementById('fabHome'), () => send({ type: 'home' }));
 document.getElementById('recents').addEventListener('click', () => send({ type: 'recents' }));
-document.getElementById('wake').addEventListener('click', () => send({ type: 'wake' }));
-document.getElementById('unlock').addEventListener('click', () => send({ type: 'unlock' }));
-
-usbBtn.addEventListener('click', () => {
-	try {
-		execSync('adb forward tcp:28765 tcp:8765', { stdio: 'ignore' });
-		execSync('adb forward tcp:28766 tcp:8766', { stdio: 'ignore' });
-		usbConnection = true;
-		setConnectedControls(true);
-		setStatus('USB 转发已建立，正在连接');
-		openUsbSockets();
-	} catch (e) {
-		setStatus('USB 失败: ' + e.message);
+wakeBtn.addEventListener('click', async () => {
+	if (!usbConnection && controlReady() && send({ type: 'wake' })) {
+		setStatus('已请求唤醒手机');
+		return;
 	}
+	wakeBtn.disabled = true;
+	try {
+		await usbAction('USB_WAKE');
+		setStatus('已请求手机亮屏');
+	} catch (error) {
+		setStatus(send({ type: 'wake' }) ? '已请求唤醒手机' : error.message);
+	} finally {
+		wakeBtn.disabled = false;
+	}
+});
+document.getElementById('unlock').addEventListener('click', () => send({ type: 'unlock' }));
+usbBtn.addEventListener('click', connectUsb);
+
+function describeProjectionState(state) {
+	switch (state) {
+		case 'locked': return '手机仍在锁屏或息屏。请先唤醒并解锁，再恢复投屏。';
+		case 'accessibility': return '请在手机上启用「企业微信定时器」无障碍服务。';
+		case 'other-request': return '手机上已有另一个录屏请求，请先处理该请求。';
+		default: return '未找到可确认的投屏请求。请重试，或在手机上确认系统授权。';
+	}
+}
+
+function showProjectionStatus(message) {
+	projectionStatus.textContent = message;
+}
+
+async function waitForProjection(request, expected) {
+	for (let attempt = 0; attempt < 8 && projectionRequest === request; attempt++) {
+		const state = await usbAction('USB_PROJECTION_STATUS', request);
+		if (expected.includes(state) || ['locked', 'accessibility', 'other-request'].includes(state)) return state;
+		await new Promise(resolve => setTimeout(resolve, 600));
+	}
+	return 'missing';
+}
+
+async function finishProjection(request) {
+	if (projectionRequest !== request) return;
+	projectionRequest = null;
+	projectionDialog.close();
+	if (!controlReady()) await connectUsb();
+}
+
+document.getElementById('restoreProjection').addEventListener('click', async () => {
+	const request = randomBytes(16).toString('hex');
+	projectionRequest = request;
+	projectionConfirm.disabled = true;
+	showProjectionStatus('正在检查手机投屏状态…');
+	projectionDialog.showModal();
+	try {
+		const current = await usbAction('USB_PROJECTION_STATUS', request);
+		if (projectionRequest !== request) return;
+		if (current === 'active') {
+			await finishProjection(request);
+			return;
+		}
+		if (current !== 'missing') {
+			showProjectionStatus(describeProjectionState(current));
+			return;
+		}
+		await requestProjection(request);
+		if (projectionRequest !== request) {
+			await usbAction('USB_PROJECTION_CANCEL', request);
+			return;
+		}
+		const state = await waitForProjection(request, ['ready', 'active']);
+		if (projectionRequest !== request) return;
+		if (state === 'active') {
+			await finishProjection(request);
+			return;
+		}
+		if (state !== 'ready') {
+			showProjectionStatus(describeProjectionState(state));
+			return;
+		}
+		showProjectionStatus('手机上的「企业微信定时器」请求分享整个屏幕。确认后，手机画面会显示在此电脑。');
+		projectionConfirm.disabled = false;
+	} catch (error) {
+		if (projectionRequest === request) showProjectionStatus(error.message);
+	}
+});
+
+projectionConfirm.addEventListener('click', async () => {
+	const request = projectionRequest;
+	if (!request || projectionConfirm.disabled) return;
+	projectionConfirm.disabled = true;
+	projectionCancel.disabled = true;
+	showProjectionStatus('正在确认手机的录屏请求…');
+	try {
+		const result = await usbAction('USB_PROJECTION_CONFIRM', request);
+		const state = result === 'confirming' ? await waitForProjection(request, ['active']) : result;
+		if (projectionRequest !== request) return;
+		if (state === 'active') await finishProjection(request);
+		else showProjectionStatus(describeProjectionState(state));
+	} catch (error) {
+		if (projectionRequest === request) showProjectionStatus(error.message);
+	} finally {
+		projectionCancel.disabled = false;
+	}
+});
+
+projectionCancel.addEventListener('click', () => projectionDialog.close());
+projectionDialog.addEventListener('cancel', event => {
+	if (projectionCancel.disabled) event.preventDefault();
+});
+projectionDialog.addEventListener('close', () => {
+	const request = projectionRequest;
+	projectionRequest = null;
+	if (request) usbAction('USB_PROJECTION_CANCEL', request).catch(() => {});
 });
 
 const letterRows = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
@@ -588,7 +716,7 @@ keyboardInput.addEventListener('keydown', e => {
 });
 
 window.addEventListener('keydown', e => {
-	if (e.key === 'Escape' && !composing && !e.isComposing && !document.getElementById('lanControls').contains(e.target) && !keyboardPanel.contains(e.target)) {
+	if (e.key === 'Escape' && !projectionDialog.open && !composing && !e.isComposing && !document.getElementById('lanControls').contains(e.target) && !keyboardPanel.contains(e.target)) {
 		send({ type: 'back' });
 	}
 });

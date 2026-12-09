@@ -37,6 +37,14 @@
 		.keyboard-composer { align-items: stretch; margin-top: 9px; }
 		#keyboardDraft { box-sizing: border-box; flex: 1; min-width: 0; resize: vertical; min-height: 42px; max-height: 96px; padding: 6px 8px; border: 1px solid #424a56; border-radius: 5px; background: #14161a; color: inherit; font: inherit; font-size: 13px; }
 		#keyboardMessage { min-height: 16px; margin: 4px 0 0; color: #c1c8d2; font-size: 12px; }
+		#projectionDialog { box-sizing: border-box; width: min(370px, calc(100% - 32px)); padding: 18px; color: inherit; background: #1f2329; border: 1px solid #424a56; border-radius: 8px; }
+		#projectionDialog::backdrop { background: rgba(0, 0, 0, .65); }
+		#projectionDialog h2 { margin: 0; font-size: 17px; }
+		#projectionStatus { margin: 10px 0 15px; min-height: 42px; color: #c1c8d2; font-size: 13px; line-height: 1.5; }
+		.projection-actions { display: flex; justify-content: end; gap: 8px; }
+		.projection-actions button { min-height: 34px; padding: 0 10px; border: 0; border-radius: 5px; background: #303641; color: inherit; cursor: pointer; }
+		.projection-actions #projectionConfirm { background: #1d5fbf; }
+		.projection-actions #projectionConfirm:disabled { background: #3a3f47; cursor: default; }
 		@media (max-height: 620px) {
 			#virtualKeyboard { padding: 6px 10px; }
 			#virtualKeyboard button { min-height: 28px; }
@@ -68,6 +76,7 @@
 		<button id="kbd" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
 		<button id="recents">最近</button>
 		<button id="wake">唤醒</button>
+		<button id="restoreProjection">USB 恢复投屏</button>
 		<button id="unlock">解锁</button>
 		<span id="status">未连接</span>
 	</div>
@@ -98,6 +107,14 @@
 		</div>
 		<p id="keyboardMessage" role="status"></p>
 	</section>
+	<dialog id="projectionDialog" aria-labelledby="projectionTitle">
+		<h2 id="projectionTitle">确认手机录屏请求</h2>
+		<p id="projectionStatus" role="status"></p>
+		<div class="projection-actions">
+			<button id="projectionCancel" type="button">取消</button>
+			<button id="projectionConfirm" type="button" disabled>同意并开始投屏</button>
+		</div>
+	</dialog>
 	<script src="renderer.js"></script>
 </body>
 </html>
