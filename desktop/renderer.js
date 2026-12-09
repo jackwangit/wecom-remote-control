@@ -277,6 +277,7 @@ function setConnectedControls(active) {
 	connectBtn.disabled = active;
 	usbBtn.disabled = active;
 	disconnectBtn.disabled = !active;
+	stage.classList.toggle('controls-connected', active);
 }
 
 function disconnect(message = '未连接') {
@@ -511,13 +512,20 @@ wakeBtn.addEventListener('click', async () => {
 		wakeBtn.disabled = false;
 	}
 });
-optionsToggle.addEventListener('click', () => {
-	const expanded = remoteOptions.hidden;
+function showRemoteOptions(expanded) {
 	remoteOptions.hidden = !expanded;
 	optionsToggle.setAttribute('aria-expanded', String(expanded));
-	if (!expanded && !keyboardPanel.hidden) keyboardButton.click();
+}
+
+optionsToggle.addEventListener('click', () => showRemoteOptions(remoteOptions.hidden));
+document.getElementById('unlock').addEventListener('click', () => {
+	if (send({ type: 'unlock' })) {
+		setStatus('已请求解锁手机');
+	} else {
+		showRemoteOptions(true);
+		setStatus('请先通过 USB 或局域网连接手机，再解锁');
+	}
 });
-document.getElementById('unlock').addEventListener('click', () => send({ type: 'unlock' }));
 usbBtn.addEventListener('click', connectUsb);
 
 function describeProjectionState(state) {
@@ -665,7 +673,7 @@ renderVirtualKeys();
 
 function sendVirtualKey(command) {
 	const sent = send(command);
-	keyboardMessage.textContent = sent ? '' : '手机未连接。请先点击 USB 或连接。';
+	keyboardMessage.textContent = sent ? '' : '请先在「连接与控制」里连接手机。';
 	return sent;
 }
 

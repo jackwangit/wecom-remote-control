@@ -6,15 +6,17 @@
 	<style>
 		:root { color-scheme: dark; }
 		body { margin: 0; background: #14161a; color: #e6e6e6; font-family: "Segoe UI", sans-serif; display: flex; flex-direction: column; height: 100vh; }
-		#quickBar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px; background: #1f2329; }
-		#quickBar button { min-height: 40px; padding: 0 12px; border: 1px solid transparent; border-radius: 6px; font: inherit; font-size: 13px; cursor: pointer; }
+		#quickBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px; background: #1f2329; }
+		#quickBar button { min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px; font: inherit; font-size: 13px; cursor: pointer; }
 		#wake { background: #1d5fbf; color: #fff; font-weight: 600; }
 		#wake:hover { background: #2572d5; }
 		#wake:disabled { background: #3a3f47; cursor: wait; }
-		#optionsToggle { background: transparent; border-color: #424a56; color: #cbd2dc; }
+		#unlock, #kbd { background: #303641; color: #f1f3f6; }
+		#unlock:hover, #kbd:hover, #kbd[aria-expanded="true"] { background: #404957; }
+		#optionsToggle { margin-inline-start: auto; background: transparent; color: #cbd2dc; }
 		#optionsToggle:hover, #optionsToggle[aria-expanded="true"] { background: #303641; }
 		#remoteOptions { flex: 0 0 auto; }
-		#remoteOptions[hidden] ~ #stage .fab { display: none; }
+		#remoteOptions[hidden] ~ #stage:not(.controls-connected) .fab { display: none; }
 		#bar { display: flex; gap: 8px; align-items: center; padding: 8px; background: #1f2329; flex-wrap: wrap; }
 		#lanControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 0; background: #1f2329; }
 		#lanControls input, #devices { box-sizing: border-box; min-height: 32px; background: #14161a; color: #e6e6e6; border: 1px solid #3a3f47; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; }
@@ -24,7 +26,7 @@
 		#lanControls button, #bar button { background: #303641; color: #f1f3f6; border: 0; border-radius: 6px; padding: 6px 12px; min-height: 32px; cursor: pointer; }
 		#lanControls button:disabled, #bar button:disabled { opacity: .5; cursor: default; }
 		#discoveryStatus { flex-basis: 100%; color: #c1c8d2; font-size: 12px; }
-		#status { font-size: 12px; color: #c1c8d2; overflow-wrap: anywhere; }
+		#status { flex-basis: 100%; font-size: 12px; color: #c1c8d2; overflow-wrap: anywhere; }
 		#hint { padding: 4px 8px; font-size: 11px; color: #9aa0a6; background: #1f2329; }
 		#stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
 		#screen { background: #000; max-width: 100%; max-height: 100%; touch-action: none; }
@@ -73,8 +75,10 @@
 <body>
 	<header id="quickBar">
 		<button id="wake" type="button">唤醒手机</button>
-		<span id="status" role="status">未投屏</span>
+		<button id="unlock" type="button">解锁</button>
+		<button id="kbd" type="button" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
 		<button id="optionsToggle" type="button" aria-expanded="false" aria-controls="remoteOptions">连接与控制</button>
+		<span id="status" role="status">未投屏</span>
 	</header>
 	<section id="remoteOptions" aria-label="连接与控制" hidden>
 		<div id="lanControls" aria-label="局域网连接">
@@ -88,10 +92,8 @@
 			<button id="connect">局域网连接</button>
 			<button id="disconnect" disabled>断开</button>
 			<button id="usb">USB</button>
-			<button id="kbd" aria-expanded="false" aria-controls="virtualKeyboard">虚拟键盘</button>
 			<button id="recents">最近</button>
 			<button id="restoreProjection">USB 恢复投屏</button>
-			<button id="unlock">解锁</button>
 		</div>
 		<div id="hint">点击手机输入框后可用实体键盘，或打开「虚拟键盘」。右键返回，滚轮翻页。</div>
 	</section>
